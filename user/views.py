@@ -3,21 +3,21 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import os
+from django.core.mail import send_mail
+from django.conf import settings
 from django.contrib import messages
 from django.shortcuts import get_object_or_404
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.contrib.auth.decorators import login_required
-from django.views.decorators.cache import never_cache
-import uuid
+from django.views.decorators.cache import never_cache 
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.views.decorators.http import require_http_methods
-from django.conf import settings
+ 
 from django.db.models import Q
 from django.utils import timezone
 from django.core.paginator import Paginator
-from django.http import HttpResponse
-from Cryptodome.Cipher import AES
+from django.http import HttpResponse 
 from django.contrib.auth.models import Group
 from django.shortcuts import get_object_or_404
 from authentification.models import LoginAttempt, User
@@ -91,13 +91,18 @@ def upload_document(request):
         encrypted_content = encryptor.update(file_content) + encryptor.finalize()
         tag = encryptor.tag
         
-        # 4. Combiner IV + Tag + Chiffré pour stockage (optionnel)
+        # 4. Combiner IV + Tag + Chiffré pour stockage
         #    Format: [12 bytes IV] + [16 bytes Tag] + [encrypted data]
         combined = iv + tag + encrypted_content
         
+        # Debug
+        print(f"Fichier original: {len(file_content)} octets")
+        print(f"IV: {len(iv)}, Tag: {len(tag)}, Chiffré: {len(encrypted_content)}")
+        print(f"Total chiffré: {len(combined)} octets")
+        
         # 5. Sauvegarde du fichier chiffré
         from django.core.files.base import ContentFile
-        encrypted_file = ContentFile(combined, name=f"{file.name}.encrypted")
+        encrypted_file = ContentFile(combined, name=f"{file.name}")
         
         # 6. Création du document
         document = Document.objects.create(
@@ -106,12 +111,12 @@ def upload_document(request):
             description=description,
             file=encrypted_file,
             file_size=len(combined),
-            file_type='application/octet-stream',
+            file_type=file.content_type or 'application/octet-stream',
             status=Document.Status.ENCRYPTED,
             category=category
         )
         
-        # 7. Sauvegarde de la clé (à chiffrer avec RSA en production)
+        # 7. Sauvegarde de la clé
         from .models import DocumentEncryptionKey
         
         DocumentEncryptionKey.objects.create(
@@ -121,8 +126,8 @@ def upload_document(request):
             algorithm='AES-256-GCM'
         )
         
-        # 8. Création de la première version
-        document.create_version(file, request.user, note="Version initiale")
+        # 8. Création de la première version (optionnel, peut causer double stockage)
+        # document.create_version(file, request.user, note="Version initiale")
         
         # 9. Journalisation
         ActivityLog.objects.create(
@@ -159,9 +164,9 @@ def upload_document(request):
 @never_cache
 def files_view(request):
     """Page d'affichage des fichiers de l'utilisateur avec filtrage multi-permissions"""
-    user = request.user
     
-    from django.db.models import Q
+    
+    user = request.user
     
     # Récupérer les départements de l'utilisateur
     user_departments = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
@@ -212,66 +217,107 @@ def files_view(request):
     }
     return render(request, 'files.html', context)
 
-
 # ═══════════════════════════════════════════════════════════════════
 # VUE 4 — TÉLÉCHARGEMENT AVEC SLUG
 # ═══════════════════════════════════════════════════════════════════
 
 @login_required
 def download_document(request, slug):
-    """Téléchargement d'un document avec déchiffrement réel AES-256-GCM"""
+    """Téléchargement avec gestion correcte du tag GCM"""
     document = get_object_or_404(Document, slug=slug)
+    user = request.user
     
-    # Vérifier les permissions (propriétaire uniquement pour le test)
-    if document.owner != request.user:
+    # Vérification des permissions (à garder inchangée)
+    has_access = document.owner == user
+    
+    if not has_access:
+        permissions = DocumentPermission.objects.filter(document=document).first()
+        if permissions:
+            if 'global' in (permissions.permission_types or ''):
+                has_access = True
+            elif 'department' in (permissions.permission_types or ''):
+                user_depts = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
+                if permissions.departments.filter(id__in=user_depts).exists():
+                    has_access = True
+            elif 'specific' in (permissions.permission_types or ''):
+                if permissions.users.filter(id=user.id).exists():
+                    has_access = True
+    
+    if not has_access:
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'error': 'Accès non autorisé'}, status=403)
         messages.error(request, "Vous n'avez pas accès à ce document.")
         return redirect('files')
     
     try:
-        # Récupérer la clé de chiffrement
         from .models import DocumentEncryptionKey
         enc_key = DocumentEncryptionKey.objects.get(document=document)
         
-        # Lire le fichier chiffré
-        encrypted_data = document.file.read()
-        
-        # Extraire l'IV (12 premiers octets) et le tag (16 octets suivants)
-        iv = encrypted_data[:12]
-        tag = encrypted_data[12:28]
-        ciphertext = encrypted_data[28:]
-        
-        # Récupérer la clé
+        # Lire le contenu chiffré (uniquement le ciphertext, pas d'IV/tag)
+        document.file.open('rb')
+        ciphertext = document.file.read()
+        document.file.close()
+
+        # Décoder la clé, l'IV et le TAG
         key = base64.b64decode(enc_key.encryption_key)
+        iv = base64.b64decode(enc_key.encryption_iv)
         
-        # Déchiffrement
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        from cryptography.hazmat.backends import default_backend
+        # Vérifier si le tag existe
+        if not enc_key.encryption_tag:
+            raise ValueError("Tag de chiffrement manquant dans la base de données")
         
+        tag = base64.b64decode(enc_key.encryption_tag)
+        
+        print(f"DEBUG - Tag size: {len(tag)} bytes")
+        print(f"DEBUG - IV size: {len(iv)} bytes")
+        print(f"DEBUG - Ciphertext size: {len(ciphertext)} bytes")
+        
+        # Déchiffrement avec AES-256-GCM
         cipher = Cipher(algorithms.AES(key), modes.GCM(iv, tag), backend=default_backend())
         decryptor = cipher.decryptor()
         decrypted_data = decryptor.update(ciphertext) + decryptor.finalize()
-        
+
         # Journalisation
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.DOWNLOAD,
-            description=f"Téléchargement du document déchiffré: {document.title}",
+            description=f"Téléchargement: {document.title}",
             document=document,
             ip_address=get_client_ip(request)
         )
+
+        # Déterminer le type MIME
+        import mimetypes
+        mime_type, encoding = mimetypes.guess_type(document.title)
+        if not mime_type:
+            mime_type = 'application/octet-stream'
         
-        # Retourner le fichier déchiffré
-        response = HttpResponse(decrypted_data, content_type='application/octet-stream')
+        # Créer la réponse
+        response = HttpResponse(decrypted_data, content_type=mime_type)
         response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        response['X-Decrypted'] = 'AES-256-GCM'
-        return response
+        response['Content-Length'] = len(decrypted_data)
+        response['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        response['Pragma'] = 'no-cache'
+        response['Expires'] = '0'
         
+        return response
+
     except DocumentEncryptionKey.DoesNotExist:
-        messages.error(request, "Document non chiffré ou clé manquante.")
+        error_msg = "Clé de chiffrement manquante pour ce document."
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'error': error_msg}, status=404)
+        messages.error(request, error_msg)
         return redirect('files')
+        
     except Exception as e:
-        messages.error(request, f"Erreur de déchiffrement: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        error_msg = f"Erreur de déchiffrement: {str(e)}"
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'error': error_msg}, status=500)
+        messages.error(request, error_msg)
         return redirect('files')
+    
 # ═══════════════════════════════════════════════════════════════════
 # VUE 5 — SUPPRESSION AVEC SLUG
 # ═══════════════════════════════════════════════════════════════════
@@ -332,6 +378,23 @@ def share_document(request, slug):
                     title="Nouveau document partagé",
                     message=f"{request.user.full_name} a partagé '{document.title}' avec vous.",
                     type=Notification.Type.INFO
+                )# ✅ NOUVEAU : Envoyer un email
+                send_mail(
+                    subject=f"DocuSafe - {request.user.full_name} a partagé un document avec vous",
+                    message=f"""
+                    Bonjour {shared_user.full_name},
+
+                    {request.user.full_name} a partagé le document "{document.title}" avec vous.
+
+                    Permission: {permission}
+                    Accédez au document: {request.build_absolute_uri('/')}user/view/{document.slug}/
+
+                    Cordialement,
+                    L'équipe DocuSafe
+                                """,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[email],
+                    fail_silently=False,
                 )
             except User.DoesNotExist:
                 return JsonResponse({'error': 'Utilisateur non trouvé'}, status=404)
@@ -513,7 +576,7 @@ def dashboard_stats(request):
 
 @login_required
 def create_document_view(request):
-    """Création d'un document avec choix multiples de diffusion et niveaux de permission"""
+    """Création d'un document avec chiffrement AES-256-GCM et choix multiples de diffusion"""
     
     if request.method == 'POST':
         title = request.POST.get('title')
@@ -523,7 +586,7 @@ def create_document_view(request):
         
         permission_types = request.POST.getlist('permission_types')
         
-        # Récupérer les niveaux de permission pour chaque type
+        # Récupérer les niveaux de permission
         global_permission = request.POST.get('global_permission', 'view')
         department_permission = request.POST.get('department_permission', 'view')
         specific_permission = request.POST.get('specific_permission', 'view')
@@ -548,56 +611,89 @@ def create_document_view(request):
             messages.error(request, f"Type de fichier non supporté: {file_ext}")
             return redirect('create_document')
         
-        # Création du document
-        document = Document.objects.create(
-            owner=request.user,
-            title=title,
-            description=description,
-            file=file,
-            file_size=file.size,
-            file_type=file.content_type,
-            category=category,
-            status=Document.Status.ENCRYPTED
-        )
-        
-        # Stocker les permissions dans un dictionnaire
-        # Pour chaque type de diffusion, on associe une permission
-        # Format: "global:view,department:download,specific:edit"
-        permission_config = {}
-        
-        # Création des permissions
-        permission = DocumentPermission.objects.create(
-            document=document,
-            permission_types=','.join(permission_types),
-            # Stocker les permissions dans un champ JSON ou séparé
-            # Pour l'instant, on peut les stocker dans permission_types avec un format spécial
-        )
-        
-        # Gestion des départements
-        if 'department' in permission_types:
-            departments = request.POST.getlist('departments')
-            if departments:
-                valid_depts = Department.objects.filter(id__in=departments)
-                permission.departments.set(valid_depts)
-        
-        # Gestion des utilisateurs spécifiques
-        if 'specific' in permission_types:
-            users = request.POST.getlist('users')
-            if users:
-                valid_users = User.objects.filter(id__in=users)
-                permission.users.set(valid_users)
-        
-        # Journalisation avec les permissions
-        ActivityLog.objects.create(
-            user=request.user,
-            action=ActivityLog.Action.UPLOAD,
-            description=f"Document '{title}' créé avec diffusion: {', '.join(permission_types)} (Global: {global_permission}, Dept: {department_permission}, Specific: {specific_permission})",
-            document=document,
-            ip_address=get_client_ip(request)
-        )
-        
-        messages.success(request, f"Document '{title}' créé avec succès !")
-        return redirect('files')
+        try:
+            # 1. Lecture du fichier
+            file_content = file.read()
+            
+            # 2. Génération de la clé AES-256 (32 octets) et de l'IV (12 octets)
+            key = os.urandom(32)
+            iv = os.urandom(12)
+            
+            # 3. Chiffrement avec AES-256-GCM
+            cipher = Cipher(algorithms.AES(key), modes.GCM(iv), backend=default_backend())
+            encryptor = cipher.encryptor()
+            
+            encrypted_content = encryptor.update(file_content) + encryptor.finalize()
+            tag = encryptor.tag
+            
+            # 4. Combiner IV + Tag + Chiffré
+            combined = iv + tag + encrypted_content
+            
+            # 5. Sauvegarde du fichier chiffré
+            from django.core.files.base import ContentFile
+            encrypted_file = ContentFile(combined, name=f"{file.name}.encrypted")
+            
+            # 6. Création du document
+            document = Document.objects.create(
+                owner=request.user,
+                title=title,
+                description=description,
+                file=encrypted_file,
+                file_size=len(combined),
+                file_type='application/octet-stream',
+                status=Document.Status.ENCRYPTED,
+                category=category
+            )
+            document.is_shared = True
+            document.save()
+            
+            # 7. Sauvegarde de la clé
+            from .models import DocumentEncryptionKey
+            DocumentEncryptionKey.objects.create(
+                document=document,
+                encryption_key=base64.b64encode(key).decode('utf-8'),
+                encryption_iv=base64.b64encode(iv).decode('utf-8'),
+                algorithm='AES-256-GCM'
+            )
+            
+            # 8. Création de la première version
+            document.create_version(file, request.user, note="Version initiale")
+            
+            # 9. Création des permissions
+            permission = DocumentPermission.objects.create(
+                document=document,
+                permission_types=','.join(permission_types)
+            )
+            
+            # Gestion des départements
+            if 'department' in permission_types:
+                departments = request.POST.getlist('departments')
+                if departments:
+                    valid_depts = Department.objects.filter(id__in=departments)
+                    permission.departments.set(valid_depts)
+            
+            # Gestion des utilisateurs spécifiques
+            if 'specific' in permission_types:
+                users = request.POST.getlist('users')
+                if users:
+                    valid_users = User.objects.filter(id__in=users)
+                    permission.users.set(valid_users)
+            
+            # 10. Journalisation
+            ActivityLog.objects.create(
+                user=request.user,
+                action=ActivityLog.Action.UPLOAD,
+                description=f"Document '{title}' créé avec diffusion: {', '.join(permission_types)} (AES-256-GCM)",
+                document=document,
+                ip_address=get_client_ip(request)
+            )
+            
+            messages.success(request, f"Document '{title}' créé et chiffré avec succès !")
+            return redirect('files')
+            
+        except Exception as e:
+            messages.error(request, f"Erreur lors de la création du document: {str(e)}")
+            return redirect('create_document')
     
     # GET - Afficher le formulaire
     users = User.objects.exclude(id=request.user.id)
@@ -608,6 +704,7 @@ def create_document_view(request):
         'departments': departments,
         'permission_type_choices': DocumentPermission.PermissionType.choices
     })
+
 
 @login_required
 def update_document_permissions(request, slug):
@@ -757,60 +854,111 @@ def view_document(request, slug):
 
 @login_required
 @require_http_methods(["POST"])
-def update_document(request, slug):
-    """Mettre à jour les informations d'un document"""
-    document = get_object_or_404(Document, slug=slug, owner=request.user)
-    
-    # Mise à jour des champs
-    title = request.POST.get('title')
-    description = request.POST.get('description')
-    category = request.POST.get('category')
-    
-    if title:
-        document.title = title
-    if description is not None:
-        document.description = description
-    if category:
-        document.category = category
-    
-    document.save()
-    
-    # Mise à jour des permissions
-    permission_types = request.POST.getlist('permission_types')
-    if permission_types:
-        permission, created = DocumentPermission.objects.get_or_create(document=document)
-        permission.permission_types = ','.join(permission_types)
+def update_document(request):
+    """Upload d'un document avec chiffrement AES-256-GCM réel"""
+    try:
+        file = request.FILES.get('file')
+        if not file:
+            return JsonResponse({'error': 'Aucun fichier fourni'}, status=400)
         
-        # Gestion des départements
-        if 'department' in permission_types:
-            departments = request.POST.getlist('departments')
-            if departments:
-                permission.departments.set(Department.objects.filter(id__in=departments))
-            else:
-                permission.departments.clear()
+        # Récupérer les métadonnées
+        title = request.POST.get('title', file.name)
+        description = request.POST.get('description', '')
+        category = request.POST.get('category', 'other')
         
-        # Gestion des utilisateurs spécifiques
-        if 'specific' in permission_types:
-            users = request.POST.getlist('users')
-            if users:
-                permission.users.set(User.objects.filter(id__in=users))
-            else:
-                permission.users.clear()
+        # 1. Lecture du fichier
+        file_content = file.read()
         
-        permission.save()
+        print(f"DEBUG 1 - Fichier lu: {len(file_content)} bytes")
+        
+        # 2. Génération de la clé AES-256 (32 octets) et de l'IV (12 octets pour GCM)
+        key = os.urandom(32)
+        iv = os.urandom(12)
+        
+        print(f"DEBUG 2 - Clé générée: {len(key)} bytes")
+        print(f"DEBUG 3 - IV généré: {len(iv)} bytes")
+        
+        # 3. Chiffrement avec AES-256-GCM
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.backends import default_backend
+        
+        cipher = Cipher(algorithms.AES(key), modes.GCM(iv), backend=default_backend())
+        encryptor = cipher.encryptor()
+        
+        encrypted_content = encryptor.update(file_content) + encryptor.finalize()
+        tag = encryptor.tag
+        
+        print(f"DEBUG 4 - Contenu chiffré: {len(encrypted_content)} bytes")
+        print(f"DEBUG 5 - TAG généré: {len(tag)} bytes")
+        print(f"DEBUG 6 - TAG hex: {tag.hex()}")
+        
+        # 4. Sauvegarde du fichier chiffré
+        from django.core.files.base import ContentFile
+        encrypted_file = ContentFile(encrypted_content, name=file.name)
+        
+        # 5. Création du document
+        document = Document.objects.create(
+            owner=request.user,
+            title=title,
+            description=description,
+            file=encrypted_file,
+            file_size=len(encrypted_content),
+            file_type=file.content_type or 'application/octet-stream',
+            status=Document.Status.ENCRYPTED,
+            category=category
+        )
+        
+        # 6. Sauvegarde de la clé - VERSION CORRIGÉE
+        from .models import DocumentEncryptionKey
+        
+        # Convertir en base64
+        key_b64 = base64.b64encode(key).decode('utf-8')
+        iv_b64 = base64.b64encode(iv).decode('utf-8')
+        tag_b64 = base64.b64encode(tag).decode('utf-8')
+        
+        print(f"DEBUG 7 - Clé base64: {key_b64[:30]}...")
+        print(f"DEBUG 8 - IV base64: {iv_b64}")
+        print(f"DEBUG 9 - TAG base64: {tag_b64}")
+        
+        # Créer l'enregistrement
+        enc_key = DocumentEncryptionKey.objects.create(
+            document=document,
+            encryption_key=key_b64,
+            encryption_iv=iv_b64,
+            encryption_tag=tag_b64,  # ← CRUCIAL
+            algorithm='AES-256-GCM'
+        )
+        
+        print(f"DEBUG 10 - Enregistrement créé avec ID: {enc_key.id}")
+        print(f"DEBUG 11 - Tag dans DB: {enc_key.encryption_tag}")
+        
+        # Journalisation
+        ActivityLog.objects.create(
+            user=request.user,
+            action=ActivityLog.Action.UPLOAD,
+            description=f"Upload du document chiffré: {title} (AES-256-GCM)",
+            document=document,
+            ip_address=get_client_ip(request)
+        )
+        
+        return JsonResponse({
+            'success': True,
+            'message': 'Fichier uploadé et chiffré avec AES-256-GCM',
+            'document': {
+                'id': str(document.id),
+                'slug': document.slug,
+                'name': document.title,
+                'size': document.file_size_human,
+                'upload_date': document.created_at.strftime('%Y-%m-%d %H:%M'),
+                'status': document.status
+            }
+        }, status=200)
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({'error': str(e)}, status=500)
     
-    ActivityLog.objects.create(
-        user=request.user,
-        action=ActivityLog.Action.EDIT,
-        description=f"Mise à jour du document: {document.title}",
-        document=document,
-        ip_address=get_client_ip(request)
-    )
-    
-    messages.success(request, "Document mis à jour avec succès.")
-    return redirect('view_document', slug=document.slug)
-
-
 @login_required
 @require_http_methods(["POST"])
 def upload_new_version(request, slug):

@@ -737,12 +737,77 @@ window.viewDocument = function(slug) {
     window.location.href = `/user/view/${slug}/`;
 };
 
-window.downloadFile = function(slug) {
-    window.location.href = `/user/api/download/${slug}/`;
+// Version améliorée pour le téléchargement
+window.downloadFile = async function(slug, event) {
+    if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+    }
+    
+    // Afficher un indicateur de chargement
+    const btn = event?.currentTarget;
+    const originalContent = btn?.innerHTML;
+    if (btn) {
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+        btn.disabled = true;
+    }
+    
+    try {
+        const response = await fetch(`/user/api/download/${slug}/`, {
+            method: 'GET',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        });
+        
+        if (!response.ok) {
+            const error = await response.json();
+            throw new Error(error.error || 'Erreur de téléchargement');
+        }
+        
+        // Récupérer le blob
+        const blob = await response.blob();
+        
+        // Extraire le nom du fichier depuis l'en-tête Content-Disposition
+        const contentDisposition = response.headers.get('Content-Disposition');
+        let filename = `document_${slug}`;
+        if (contentDisposition) {
+            const match = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+            if (match && match[1]) {
+                filename = match[1].replace(/['"]/g, '');
+            }
+        }
+        
+        // Créer un lien de téléchargement
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        
+        // Nettoyer
+        setTimeout(() => {
+            document.body.removeChild(a);
+            window.URL.revokeObjectURL(url);
+        }, 100);
+        
+        showMessage('Téléchargement terminé avec succès', 'success');
+        
+    } catch (error) {
+        console.error('Erreur:', error);
+        showMessage(error.message || 'Erreur lors du téléchargement', 'danger');
+    } finally {
+        if (btn) {
+            btn.innerHTML = originalContent;
+            btn.disabled = false;
+        }
+    }
+    
+    return false;
 };
-
 window.shareDocument = function(slug, title) {
-    window.location.href = `/user/share/${slug}/`;
+    window.location.href = `/user/view/${slug}/#share-tab`;
 };
 
 window.openDeleteModal = function(slug, name) {

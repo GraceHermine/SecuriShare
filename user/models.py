@@ -528,6 +528,7 @@ class DocumentEncryptionKey(models.Model):
     )
     encryption_key = models.TextField(verbose_name=_("Clé de chiffrement (JWK)"))
     encryption_iv = models.TextField(verbose_name=_("Vecteur d'initialisation"))
+    encryption_tag = models.TextField(blank=True, null=True)
     algorithm = models.CharField(max_length=50, default='AES-256-GCM', verbose_name=_("Algorithme"))
     created_at = models.DateTimeField(auto_now_add=True)
     

@@ -12,9 +12,13 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.cache import never_cache
 from datetime import timedelta
-
+from django.core.mail import send_mail
+from django.conf import settings
 from user.models import ActivityLog
 
+import pyotp
+import qrcode
+from io import BytesIO 
 from .models import User, LoginAttempt, PasswordResetCode   
 
 
@@ -181,7 +185,15 @@ def login_view(request):
                     request,
                     'Trop de tentatives échouées. Accès bloqué pendant 15 minutes.'
                 )
-
+        # Après une authentification réussie, avant de connecter l'utilisateur
+        if user.mfa_enabled:
+            # Stocker l'utilisateur en session et rediriger vers MFA
+            request.session['mfa_user_id'] = str(user.id)
+            return redirect('mfa_verify')
+        else:
+            login(request, user)
+            messages.success(request, f"Bienvenue, {user.full_name} !")
+            return redirect('dashboard')
     return render(request, 'login.html', context)
 
 
@@ -252,11 +264,26 @@ def forgot_password_view(request):
             # )
 
             # ── En développement : console ───────────────────
-            print(f'\n{"─"*50}')
-            print(f'[DEV] OTP pour {email}')
-            print(f'  Code  : {code}')
-            print(f'  Token : {reset.token}')
-            print(f'{"─"*50}\n')
+            send_mail(
+                subject="DocuSafe - Réinitialisation de votre mot de passe",
+                message=f"""
+            Bonjour,
+
+            Vous avez demandé la réinitialisation de votre mot de passe DocuSafe.
+
+            Votre code de vérification est : {code}
+
+            Ce code expire dans 5 minutes.
+
+            Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.
+
+            Cordialement,
+            L'équipe DocuSafe
+                """,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[email],
+                fail_silently=False,
+            )
 
         except User.DoesNotExist:
             pass  # message neutre intentionnel
@@ -380,3 +407,92 @@ def reset_password_view(request, token):
 
     return render(request, 'reset_password.html', context)
 
+
+@login_required
+def mfa_setup(request):
+    """Configurer l'authentification à deux facteurs"""
+    user = request.user
+    
+    if request.method == 'POST':
+        code = request.POST.get('code')
+        secret = request.session.get('mfa_secret')
+        
+        if not secret:
+            return redirect('mfa_setup')
+        
+        totp = pyotp.TOTP(secret)
+        
+        if totp.verify(code):
+            # Activer MFA
+            user.mfa_enabled = True
+            user.mfa_secret = secret
+            user.save()
+            
+            messages.success(request, "Authentification à deux facteurs activée avec succès !")
+            return redirect('dashboard')
+        else:
+            messages.error(request, "Code invalide. Veuillez réessayer.")
+    
+    # Générer un nouveau secret
+    secret = pyotp.random_base32()
+    request.session['mfa_secret'] = secret
+    
+    # Générer le QR code
+    totp = pyotp.TOTP(secret)
+    uri = totp.provisioning_uri(name=user.email, issuer_name="DocuSafe")
+    
+    qr = qrcode.make(uri)
+    buffer = BytesIO()
+    qr.save(buffer, format="PNG")
+    buffer.seek(0)
+    
+    # Sauvegarder le QR code en base64 pour l'affichage
+    import base64
+    qr_base64 = base64.b64encode(buffer.getvalue()).decode()
+    
+    context = {
+        'qr_code': qr_base64,
+        'secret': secret,
+    }
+    return render(request, 'mfa_setup.html', context)
+
+
+def mfa_verify(request):
+    """Vérifier le code MFA lors de la connexion"""
+    if request.method == 'POST':
+        code = request.POST.get('code')
+        user_id = request.session.get('mfa_user_id')
+        
+        if not user_id:
+            return redirect('login')
+        
+        try:
+            user = User.objects.get(id=user_id)
+            totp = pyotp.TOTP(user.mfa_secret)
+            
+            if totp.verify(code):
+                # MFA validée, connecter l'utilisateur
+                login(request, user)
+                messages.success(request, f"Bienvenue, {user.full_name} !")
+                return redirect('dashboard')
+            else:
+                messages.error(request, "Code MFA invalide.")
+        except User.DoesNotExist:
+            pass
+    
+    return render(request, 'mfa_verify.html')
+
+
+@login_required
+def mfa_disable(request):
+    """Désactiver la MFA"""
+    user = request.user
+    
+    if request.method == 'POST':
+        user.mfa_enabled = False
+        user.mfa_secret = None
+        user.save()
+        messages.success(request, "Authentification à deux facteurs désactivée.")
+        return redirect('dashboard')
+    
+    return render(request, 'mfa_disable.html')
