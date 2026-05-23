@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AccessRequest, ActivityLog, Department, Document, DocumentShare, DocumentVersion, Notification, SupportTicket, UserDepartment
+from .models import AccessRequest, ActivityLog, Department, Document, DocumentEncryptionKey, DocumentShare, DocumentVersion, Notification, SupportTicket, UserDepartment
 
 # Register your models here.
 @admin.register(Document)
@@ -60,3 +60,24 @@ class DepartmentAdmin(admin.ModelAdmin):
 class UserDepartmentAdmin(admin.ModelAdmin):
     list_display = ('user', 'department', 'role', 'joined_at')
     list_filter = ('department', 'role')
+
+@admin.register(DocumentEncryptionKey)
+class DocumentEncryptionKeyAdmin(admin.ModelAdmin):
+    list_display = (
+        'document',
+        'algorithm',
+        'created_at',
+    )
+    
+    list_filter = (
+        'algorithm',
+        'created_at',
+    )
+    
+    search_fields = (
+        'document__title',
+    )
+    
+    readonly_fields = (
+        'created_at',
+    )    

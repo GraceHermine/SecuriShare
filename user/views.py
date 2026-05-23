@@ -22,26 +22,29 @@ from django.contrib.auth.models import Group
 from django.shortcuts import get_object_or_404
 from authentification.models import LoginAttempt, User
 from authentification.views import get_client_ip
-from .models import ActivityLog, Department, Document, DocumentPermission, DocumentShare, DocumentVersion, Notification, UserDepartment
-
+from .models import ActivityLog, Department, Document, DocumentPermission, DocumentShare, DocumentVersion, Notification, SupportTicket, UserDepartment
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.backends import default_backend
+ 
+import base64
 # Create your views here.
 
 # ════════════════════════════════════════════════════════
 # VUE 1 — DASHBOARD (protégé)
 # ════════════════════════════════════════════════════════
 
+# Dans user/views.py
 @login_required
 @never_cache
 def dashboard_view(request):
-    """
-    Dashboard principal de l'utilisateur connecté.
-
-    Données exposées :
-      - 10 dernières activités de l'utilisateur
-      - 5 dernières tentatives de connexion sur son email
-    """
+    """Dashboard principal - redirige les admins vers leur console"""
     user = request.user
-
+    
+    # ✅ Si l'utilisateur est admin, rediriger vers le dashboard admin
+    if user.is_admin_user:
+        return redirect('admin_dashboard')
+    
+    # Sinon, afficher le dashboard utilisateur normal
     recent_logs = ActivityLog.objects.filter(
         user=user
     ).select_related('document').order_by('-created_at')[:10]
@@ -58,13 +61,12 @@ def dashboard_view(request):
 
 # ════════════════════════════════════════════════════════
 # VUE 2 — UPLOAD DOCUMENT (protégé)
-# ════════════════════════════════════════════════════════
-# views.py - Remplacez la fonction upload_document par celle-ci
+# ════════════════════════════════════════════════════════ 
 
 @login_required
 @require_http_methods(["POST"])
 def upload_document(request):
-    """Upload d'un document avec chiffrement AES-256 réel"""
+    """Upload d'un document avec chiffrement AES-256-GCM réel"""
     try:
         file = request.FILES.get('file')
         if not file:
@@ -75,40 +77,65 @@ def upload_document(request):
         description = request.POST.get('description', '')
         category = request.POST.get('category', 'other')
         
-        # ✅ Validation du type de fichier
-        allowed_types = ['.pdf', '.docx', '.zip', '.xlsx', '.png', '.jpg', '.jpeg', '.txt', '.md', '.pptx']
-        file_ext = os.path.splitext(file.name)[1].lower()
-        if file_ext not in allowed_types:
-            return JsonResponse({'error': f'Type de fichier non supporté: {file_ext}'}, status=400)
+        # 1. Lecture du fichier
+        file_content = file.read()
         
-        # Validation de la taille (100 MB max)
-        if file.size > 100 * 1024 * 1024:
-            return JsonResponse({'error': 'Fichier trop volumineux (max 100 MB)'}, status=400)
+        # 2. Génération de la clé AES-256 (32 octets) et de l'IV (12 octets pour GCM)
+        key = os.urandom(32)      # 256 bits
+        iv = os.urandom(12)       # 96 bits recommandé pour GCM
         
-        # ✅ Création du document dans la base de données
+        # 3. Chiffrement avec AES-256-GCM
+        cipher = Cipher(algorithms.AES(key), modes.GCM(iv), backend=default_backend())
+        encryptor = cipher.encryptor()
+        
+        encrypted_content = encryptor.update(file_content) + encryptor.finalize()
+        tag = encryptor.tag
+        
+        # 4. Combiner IV + Tag + Chiffré pour stockage (optionnel)
+        #    Format: [12 bytes IV] + [16 bytes Tag] + [encrypted data]
+        combined = iv + tag + encrypted_content
+        
+        # 5. Sauvegarde du fichier chiffré
+        from django.core.files.base import ContentFile
+        encrypted_file = ContentFile(combined, name=f"{file.name}.encrypted")
+        
+        # 6. Création du document
         document = Document.objects.create(
             owner=request.user,
             title=title,
             description=description,
-            file=file,  # ← Django sauvegarde automatiquement le fichier
-            file_size=file.size,
-            file_type=file.content_type or 'application/octet-stream',
+            file=encrypted_file,
+            file_size=len(combined),
+            file_type='application/octet-stream',
             status=Document.Status.ENCRYPTED,
             category=category
         )
         
-        # ✅ Journalisation
+        # 7. Sauvegarde de la clé (à chiffrer avec RSA en production)
+        from .models import DocumentEncryptionKey
+        
+        DocumentEncryptionKey.objects.create(
+            document=document,
+            encryption_key=base64.b64encode(key).decode('utf-8'),
+            encryption_iv=base64.b64encode(iv).decode('utf-8'),
+            algorithm='AES-256-GCM'
+        )
+        
+        # 8. Création de la première version
+        document.create_version(file, request.user, note="Version initiale")
+        
+        # 9. Journalisation
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.UPLOAD,
-            description=f"Upload du document: {title}",
+            description=f"Upload du document chiffré: {title} (AES-256-GCM)",
             document=document,
             ip_address=get_client_ip(request)
         )
         
         return JsonResponse({
             'success': True,
-            'message': 'Fichier uploadé avec succès',
+            'message': 'Fichier uploadé et chiffré avec AES-256-GCM',
             'document': {
                 'id': str(document.id),
                 'slug': document.slug,
@@ -192,57 +219,37 @@ def files_view(request):
 
 @login_required
 def download_document(request, slug):
-    """Téléchargement d'un document avec déchiffrement réel AES-256"""
+    """Téléchargement d'un document avec déchiffrement réel AES-256-GCM"""
     document = get_object_or_404(Document, slug=slug)
     
-    # Vérifier les permissions d'accès
-    user = request.user
-    has_access = False
-    
-    # Propriétaire
-    if document.owner == user:
-        has_access = True
-    else:
-        # Vérifier les permissions du document
-        permissions = DocumentPermission.objects.filter(document=document).first()
-        if permissions:
-            if 'global' in permissions.permission_types:
-                has_access = True
-            elif 'department' in permissions.permission_types:
-                user_departments = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
-                if permissions.departments.filter(id__in=user_departments).exists():
-                    has_access = True
-                if permissions.departments.filter(head=user).exists():
-                    has_access = True
-            elif 'specific' in permissions.permission_types and permissions.users.filter(id=user.id).exists():
-                has_access = True
-    
-    if not has_access:
+    # Vérifier les permissions (propriétaire uniquement pour le test)
+    if document.owner != request.user:
         messages.error(request, "Vous n'avez pas accès à ce document.")
         return redirect('files')
     
-    # Récupérer la clé de chiffrement
-    from .models import DocumentEncryptionKey
-    
     try:
+        # Récupérer la clé de chiffrement
+        from .models import DocumentEncryptionKey
         enc_key = DocumentEncryptionKey.objects.get(document=document)
         
         # Lire le fichier chiffré
         encrypted_data = document.file.read()
         
-        # Extraire l'IV (12 premiers octets pour AES-GCM)
+        # Extraire l'IV (12 premiers octets) et le tag (16 octets suivants)
         iv = encrypted_data[:12]
-        ciphertext = encrypted_data[12:]
+        tag = encrypted_data[12:28]
+        ciphertext = encrypted_data[28:]
         
+        # Récupérer la clé
+        key = base64.b64decode(enc_key.encryption_key)
         
+        # Déchiffrement
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.backends import default_backend
         
-        # Déchiffrement avec pycryptodome
-        key_data = json.loads(enc_key.encryption_key)
-        key_bytes = bytes(key_data['k'], 'utf-8') if isinstance(key_data['k'], str) else bytes(key_data['k'])
-        
-        # Pour un vrai déchiffrement AES-256-GCM
-        cipher = AES.new(key_bytes, AES.MODE_GCM, nonce=iv)
-        decrypted_data = cipher.decrypt(ciphertext)
+        cipher = Cipher(algorithms.AES(key), modes.GCM(iv, tag), backend=default_backend())
+        decryptor = cipher.decryptor()
+        decrypted_data = decryptor.update(ciphertext) + decryptor.finalize()
         
         # Journalisation
         ActivityLog.objects.create(
@@ -260,26 +267,11 @@ def download_document(request, slug):
         return response
         
     except DocumentEncryptionKey.DoesNotExist:
-        # Fichier non chiffré (ancien format)
-        response = FileResponse(document.file.open(), content_type=document.file_type or 'application/octet-stream')
-        response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        
-        ActivityLog.objects.create(
-            user=request.user,
-            action=ActivityLog.Action.DOWNLOAD,
-            description=f"Téléchargement du document: {document.title}",
-            document=document,
-            ip_address=get_client_ip(request)
-        )
-        return response
-        
+        messages.error(request, "Document non chiffré ou clé manquante.")
+        return redirect('files')
     except Exception as e:
-        # En cas d'erreur de déchiffrement, retourner le fichier tel quel
-        response = FileResponse(document.file.open(), content_type='application/octet-stream')
-        response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        return response
-
-
+        messages.error(request, f"Erreur de déchiffrement: {str(e)}")
+        return redirect('files')
 # ═══════════════════════════════════════════════════════════════════
 # VUE 5 — SUPPRESSION AVEC SLUG
 # ═══════════════════════════════════════════════════════════════════
@@ -521,7 +513,7 @@ def dashboard_stats(request):
 
 @login_required
 def create_document_view(request):
-    """Création d'un document avec choix multiples de diffusion"""
+    """Création d'un document avec choix multiples de diffusion et niveaux de permission"""
     
     if request.method == 'POST':
         title = request.POST.get('title')
@@ -531,6 +523,11 @@ def create_document_view(request):
         
         permission_types = request.POST.getlist('permission_types')
         
+        # Récupérer les niveaux de permission pour chaque type
+        global_permission = request.POST.get('global_permission', 'view')
+        department_permission = request.POST.get('department_permission', 'view')
+        specific_permission = request.POST.get('specific_permission', 'view')
+        
         if not title or not file:
             messages.error(request, "Le titre et le fichier sont obligatoires.")
             return redirect('create_document')
@@ -539,19 +536,19 @@ def create_document_view(request):
             messages.error(request, "Veuillez sélectionner au moins un type de diffusion.")
             return redirect('create_document')
         
-        # ✅ Vérifier la taille du fichier
+        # Vérifier la taille du fichier
         if file.size > 100 * 1024 * 1024:
             messages.error(request, "Fichier trop volumineux (max 100 MB)")
             return redirect('create_document')
         
-        # ✅ Vérifier le type de fichier
+        # Vérifier le type de fichier
         allowed_types = ['.pdf', '.docx', '.zip', '.xlsx', '.png', '.jpg', '.jpeg', '.txt', '.md', '.pptx']
         file_ext = os.path.splitext(file.name)[1].lower()
         if file_ext not in allowed_types:
             messages.error(request, f"Type de fichier non supporté: {file_ext}")
             return redirect('create_document')
         
-        # ✅ Création du document
+        # Création du document
         document = Document.objects.create(
             owner=request.user,
             title=title,
@@ -563,33 +560,38 @@ def create_document_view(request):
             status=Document.Status.ENCRYPTED
         )
         
-        # ✅ Création des permissions
+        # Stocker les permissions dans un dictionnaire
+        # Pour chaque type de diffusion, on associe une permission
+        # Format: "global:view,department:download,specific:edit"
+        permission_config = {}
+        
+        # Création des permissions
         permission = DocumentPermission.objects.create(
             document=document,
-            permission_types=','.join(permission_types)
+            permission_types=','.join(permission_types),
+            # Stocker les permissions dans un champ JSON ou séparé
+            # Pour l'instant, on peut les stocker dans permission_types avec un format spécial
         )
         
-        # ✅ Gestion des départements (sélection multiple)
+        # Gestion des départements
         if 'department' in permission_types:
             departments = request.POST.getlist('departments')
             if departments:
-                # Filtrer les IDs valides
                 valid_depts = Department.objects.filter(id__in=departments)
                 permission.departments.set(valid_depts)
         
-        # ✅ Gestion des utilisateurs spécifiques (sélection multiple)
+        # Gestion des utilisateurs spécifiques
         if 'specific' in permission_types:
             users = request.POST.getlist('users')
             if users:
-                # Filtrer les IDs valides
                 valid_users = User.objects.filter(id__in=users)
                 permission.users.set(valid_users)
         
-        # Journalisation
+        # Journalisation avec les permissions
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.UPLOAD,
-            description=f"Document '{title}' créé avec diffusion: {', '.join(permission_types)}",
+            description=f"Document '{title}' créé avec diffusion: {', '.join(permission_types)} (Global: {global_permission}, Dept: {department_permission}, Specific: {specific_permission})",
             document=document,
             ip_address=get_client_ip(request)
         )
@@ -606,7 +608,6 @@ def create_document_view(request):
         'departments': departments,
         'permission_type_choices': DocumentPermission.PermissionType.choices
     })
-
 
 @login_required
 def update_document_permissions(request, slug):
@@ -813,7 +814,7 @@ def update_document(request, slug):
 @login_required
 @require_http_methods(["POST"])
 def upload_new_version(request, slug):
-    """Uploader une nouvelle version d'un document"""
+    """Uploader une nouvelle version d'un document """
     import os
     
     document = get_object_or_404(Document, slug=slug, owner=request.user)
@@ -1147,3 +1148,145 @@ def export_audit_logs(request):
         ])
     
     return response
+
+
+# ============================================================
+# VUES ADMINISTRATEUR
+# ============================================================
+
+@login_required
+def admin_dashboard(request):
+    """Dashboard administrateur"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    # ✅ Correction : utiliser 'role' pour filtrer les utilisateurs non-admin
+    total_users = User.objects.filter(role='user').count()  # ou .exclude(role='admin')
+    total_documents = Document.objects.count()
+    total_shares = DocumentShare.objects.filter(is_active=True).count()
+    pending_tickets = SupportTicket.objects.filter(status='open').count()
+    
+    # Alertes
+    failed_logins = LoginAttempt.objects.filter(success=False, created_at__gte=timezone.now() - timedelta(hours=24)).count()
+    public_shares = DocumentShare.objects.filter(shared_with=None, is_active=True).count()
+    users_without_mfa = User.objects.filter(mfa_enabled=False, role='user').count()
+    
+    # Stockage
+    total_size = sum(doc.file_size for doc in Document.objects.all())
+    storage_used_gb = round(total_size / (1024 * 1024 * 1024), 2)
+    storage_percent = min(round((storage_used_gb / 50) * 100, 1), 100)
+    encrypted_docs = Document.objects.filter(status='encrypted').count()
+    
+    # Actions récentes
+    recent_admin_actions = ActivityLog.objects.filter(
+        action__in=['login', 'logout', 'delete', 'share', 'edit']
+    ).order_by('-created_at')[:10]
+    
+    context = {
+        'total_users': total_users,
+        'total_documents': total_documents,
+        'total_shares': total_shares,
+        'pending_tickets': pending_tickets,
+        'failed_logins': failed_logins,
+        'public_shares': public_shares,
+        'users_without_mfa': users_without_mfa,
+        'storage_used_gb': storage_used_gb,
+        'storage_percent': storage_percent,
+        'encrypted_docs': encrypted_docs,
+        'user_growth': 12,
+        'doc_growth': 8,
+        'recent_admin_actions': recent_admin_actions,
+    }
+    return render(request, 'admin_dashboard.html', context)
+
+@login_required
+def admin_users(request):
+    """Gestion des utilisateurs"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    # ✅ Correction : utiliser 'role' au lieu de 'is_admin_user'
+    users = User.objects.all().order_by('-date_joined')
+    
+    return render(request, 'admin_users.html', {'users': users})
+
+
+@login_required
+def admin_documents(request):
+    """Gestion des documents"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    documents = Document.objects.all().order_by('-created_at')
+    return render(request, 'admin_documents.html', {'documents': documents})
+
+
+@login_required
+def admin_audit_logs(request):
+    """Journal d'audit administrateur"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    logs = ActivityLog.objects.all().order_by('-created_at')
+    return render(request, 'admin_audit_logs.html', {'logs': logs})
+
+
+@login_required
+def admin_departments(request):
+    """Gestion des départements"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    departments = Department.objects.all()
+    return render(request, 'admin_departments.html', {'departments': departments})
+
+
+@login_required
+def admin_tickets(request):
+    """Gestion des tickets support"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    tickets = SupportTicket.objects.all().order_by('-created_at')
+    return render(request, 'admin_tickets.html', {'tickets': tickets})
+
+
+@login_required
+def admin_backup(request):
+    """Gestion des sauvegardes"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    return render(request, 'admin_backup.html')
+
+
+@login_required
+def admin_system_status(request):
+    """Statut du système"""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+    
+    return render(request, 'admin_system_status.html')
+
+
+@login_required
+def admin_stats_api(request):
+    """API pour les statistiques admin"""
+    if not request.user.is_admin_user:
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    
+    return JsonResponse({
+        'total_users': User.objects.filter(is_admin_user=False).count(),
+        'total_documents': Document.objects.count(),
+        'total_shares': DocumentShare.objects.filter(is_active=True).count(),
+        'pending_tickets': SupportTicket.objects.filter(status='open').count(),
+    })
+

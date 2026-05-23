@@ -129,17 +129,21 @@ class User(AbstractUser):
         verbose_name = _("Utilisateur")
         verbose_name_plural = _("Utilisateurs")
         ordering = ['-created_at']
- 
+
     def __str__(self):
         return f"{self.prenom} {self.nom} <{self.email}>"
+
+    @property
+    def is_admin_user(self):
+        return self.role == 'admin' or self.is_superuser
  
     @property
     def full_name(self):
         return f"{self.prenom} {self.nom}".strip()
  
-    @property
-    def is_admin_user(self):
-        return self.role == self.Role.ADMIN or self.is_staff
+    # @property
+    # def is_admin_user(self):
+    #     return self.role == self.Role.ADMIN or self.is_staff
  
  
 # =============================================================

@@ -1,0 +1,239 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}SecuriShared{% endblock %}</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #5c89f4;
+            overflow-x: hidden;
+        }
+        
+        /* Sidebar Admin */
+        .sidebar {
+            position: fixed;
+            left: 0;
+            top: 0;
+            width: 280px;
+            height: 100vh;
+            background: linear-gradient(180deg, #2352c8 0%, #05246c 100%);
+            z-index: 1000;
+            transition: all 0.3s;
+            overflow-y: auto;
+        }
+        
+        .sidebar-header {
+            padding: 25px 20px;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            text-align: center;
+        }
+        
+        .sidebar-header h3 {
+            color: white;
+            font-weight: 700;
+            margin-top: 10px;
+        }
+        
+        .sidebar-header p {
+            color: #94a3b8;
+            font-size: 0.7rem;
+        }
+        
+        .nav-menu {
+            padding: 20px 15px;
+            list-style: none;
+        }
+        
+        .nav-item { margin-bottom: 8px; }
+        
+        .nav-link {
+            display: flex;
+            align-items: center;
+            padding: 12px 16px;
+            color: #cbd5e1;
+            text-decoration: none;
+            border-radius: 12px;
+            transition: all 0.3s;
+        }
+        
+        .nav-link i { width: 24px; margin-right: 12px; font-size: 1.1rem; }
+        .nav-link:hover { background: rgba(79,70,229,0.2); color: white; }
+        .nav-link.active { background: linear-gradient(135deg, #4f46e5, #7c3aed); color: white; }
+        
+        .main-content {
+            margin-left: 280px;
+            padding: 20px 30px;
+            min-height: 100vh;
+        }
+        
+        .page-header { margin-bottom: 25px; }
+        .page-header h1 { color: white; font-size: 1.8rem; font-weight: 700; margin-bottom: 5px; }
+        .page-header p { color: rgba(255,255,255,0.6); }
+        
+        /* Menu toggle pour mobile */
+        .menu-toggle-btn {
+            display: none;
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            z-index: 1100;
+            background: #4f46e5;
+            border: none;
+            color: white;
+            width: 45px;
+            height: 45px;
+            border-radius: 12px;
+            cursor: pointer;
+            font-size: 1.2rem;
+        }
+        
+        .sidebar-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 999;
+        }
+        
+        @media (max-width: 768px) {
+            .sidebar { left: -280px; }
+            .sidebar.show { left: 0; }
+            .main-content { margin-left: 0; padding: 70px 15px 20px; }
+            .menu-toggle-btn { display: block; }
+            .sidebar-overlay.show { display: block; }
+        }
+    </style>
+    {% block extra_css %}{% endblock %}
+</head>
+<body>
+    <!-- Menu Toggle Mobile -->
+    <button class="menu-toggle-btn" id="menuToggleBtn">
+        <i class="fas fa-bars"></i>
+    </button>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <!-- Sidebar -->
+    <div class="sidebar" id="adminSidebar">
+        <div class="sidebar-header">
+            <i class="fas fa-shield-alt" style="font-size: 2.5rem; color: #4f46e5;"></i>
+            <h3>SECURISHARED</h3>
+            <p>Admin Console</p>
+        </div>
+        
+        <!-- Profil admin -->
+        <div class="user-profile text-center px-3 pb-3 border-bottom border-secondary">
+            <div class="user-avatar mx-auto mb-2" style="width: 60px; height: 60px; background: #4f46e5; border-radius: 50%; display: flex; align-items: center; justify-content: center;">
+                <i class="fas fa-user-cog fa-2x text-white"></i>
+            </div>
+            <h6 class="text-white mb-0">{{ user.full_name|default:"Administrateur" }}</h6>
+            <small class="text-muted">{{ user.email }}</small>
+            <div class="mt-2">
+                <span class="badge bg-primary">Administrateur</span>
+            </div>
+        </div>
+        
+        <ul class="nav-menu">
+            <li class="nav-item">
+                <a href="{% url 'admin_dashboard' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_dashboard' %}active{% endif %}">
+                    <i class="fas fa-tachometer-alt"></i> Dashboard
+                </a>
+            </li>
+            <li class="nav-item">
+                <a href="{% url 'admin_users' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_users' %}active{% endif %}">
+                    <i class="fas fa-users"></i> Utilisateurs
+                </a>
+            </li>
+            <li class="nav-item">
+                <a href="{% url 'admin_documents' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_documents' %}active{% endif %}">
+                    <i class="fas fa-file-alt"></i> Documents
+                </a>
+            </li>
+            <li class="nav-item">
+                <a href="{% url 'admin_audit_logs' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_audit_logs' %}active{% endif %}">
+                    <i class="fas fa-history"></i> Audit Logs
+                </a>
+            </li>
+            <li class="nav-item">
+                <a href="{% url 'admin_departments' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_departments' %}active{% endif %}">
+                    <i class="fas fa-building"></i> Départements
+                </a>
+            </li>
+            <li class="nav-item">
+                <a href="{% url 'admin_tickets' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_tickets' %}active{% endif %}">
+                    <i class="fas fa-ticket-alt"></i> Support
+                </a>
+            </li> 
+            <li class="nav-item">
+                <a href="{% url 'admin_system_status' %}" class="nav-link {% if request.resolver_match.url_name == 'admin_system_status' %}active{% endif %}">
+                    <i class="fas fa-chart-line"></i> Statut système
+                </a>
+            </li> 
+            <li class="nav-item">
+                <a href="{% url 'logout' %}" class="nav-link">
+                    <i class="fas fa-sign-out-alt"></i> Déconnexion
+                </a>
+            </li>
+        </ul>
+    </div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        {% block main_content %}{% endblock %}
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Mobile menu toggle
+        const menuToggleBtn = document.getElementById('menuToggleBtn');
+        const adminSidebar = document.getElementById('adminSidebar');
+        const sidebarOverlay = document.getElementById('sidebarOverlay');
+        
+        function closeSidebar() {
+            adminSidebar.classList.remove('show');
+            sidebarOverlay.classList.remove('show');
+        }
+        
+        function openSidebar() {
+            adminSidebar.classList.add('show');
+            sidebarOverlay.classList.add('show');
+        }
+        
+        if (menuToggleBtn) {
+            menuToggleBtn.addEventListener('click', () => {
+                if (adminSidebar.classList.contains('show')) {
+                    closeSidebar();
+                } else {
+                    openSidebar();
+                }
+            });
+        }
+        
+        if (sidebarOverlay) {
+            sidebarOverlay.addEventListener('click', closeSidebar);
+        }
+        
+        // Close sidebar on link click (mobile)
+        document.querySelectorAll('.nav-link').forEach(link => {
+            link.addEventListener('click', () => {
+                if (window.innerWidth <= 768) {
+                    closeSidebar();
+                }
+            });
+        });
+    </script>
+    {% block extra_js %}{% endblock %}
+</body>
+</html>
