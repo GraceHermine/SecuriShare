@@ -67,6 +67,7 @@ class DocumentEncryptionKeyAdmin(admin.ModelAdmin):
         'document',
         'algorithm',
         'created_at',
+        'encryption_key',
     )
     
     list_filter = (

@@ -456,11 +456,6 @@ class UserDepartment(models.Model):
 # PERMISSION DE DOCUMENT (corrigée)
 # =============================================================
 class DocumentPermission(models.Model):
-    """
-    Permissions avancées pour les documents 
-    - Plusieurs types de diffusion peuvent être combinés
-    """
-    
     class PermissionType(models.TextChoices):
         GLOBAL = "global", _("Global - Tout le monde")
         DEPARTMENT = "department", _("Département - Limité à certains services")
