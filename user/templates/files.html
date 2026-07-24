@@ -5,6 +5,28 @@
 
 {% block extra_css %}
 <style>
+
+    .btn-custom {
+        background: linear-gradient(135deg, #4f46e5, #7c3aed);
+        border: none;
+        padding: 10px 24px;
+        border-radius: 12px;
+        color: white;
+        font-weight: 600;
+        transition: all 0.3s;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        text-decoration: none;
+    }
+    .btn-custom:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 15px rgba(79, 70, 229, 0.4);
+        color: white;
+        text-decoration: none;
+    }
+
     /* Upload Card */
     .upload-card {
         background: white;
@@ -514,7 +536,7 @@
     </div>
 </div>
 
-<!-- Filter Bar -->
+<!-- Filter Bar + Bouton Ajouter -->
 <div class="filter-bar">
     <div class="filter-group">
         <select class="filter-select" id="filterType">
@@ -539,8 +561,13 @@
             <option value="revoked">Révoqué</option>
         </select>
     </div>
-    <div class="pagination-info" id="paginationInfo">
-        Affichage 1-{{ documents|length }} sur {{ documents|length }} documents
+    <div class="d-flex align-items-center gap-3">
+        <div class="pagination-info" id="paginationInfo">
+            Affichage 1-{{ documents|length }} sur {{ documents|length }} documents
+        </div>
+        <a href="{% url 'create_document' %}" class="btn-custom">
+            <i class="fas fa-plus"></i> Ajouter un fichier
+        </a>
     </div>
 </div>
 
@@ -606,7 +633,9 @@
                     <td colspan="5" style="text-align: center; padding: 40px;">
                         <i class="fas fa-folder-open fa-3x text-muted mb-3"></i>
                         <p>Aucun document trouvé</p>
-                        <small>Glissez-déposez des fichiers ci-dessus pour commencer</small>
+                        <a href="{% url 'create_document' %}" class="btn-custom mt-3">
+                            <i class="fas fa-plus"></i> Ajouter votre premier fichier
+                        </a>
                     </td>
                 </tr>
             {% endif %}

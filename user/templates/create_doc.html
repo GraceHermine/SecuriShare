@@ -5,383 +5,589 @@
 
 {% block extra_css %}
 <style>
-    .form-container {
-        max-width: 900px;
-        margin: 0 auto;
-    }
-    
+    /* ===================================================
+       PAGE HEADER
+    ==================================================== */
     .page-header {
-        margin-bottom: 25px;
+        margin-bottom: 30px;
+        padding-bottom: 15px;
+        border-bottom: 2px solid rgba(255,255,255,0.2);
     }
-    
     .page-header h2 {
-        font-size: 1.5rem;
+        font-size: 1.8rem;
+        font-weight: 700;
+        color: white;
         margin-bottom: 5px;
     }
-    
     .page-header p {
-        color: #64748b;
+        color: rgba(255,255,255,0.7);
+        font-size: 1rem;
         margin: 0;
     }
-    
-    .permission-checkbox {
-        display: flex;
-        align-items: center;
-        padding: 15px;
-        border: 2px solid #e2e8f0;
-        border-radius: 12px;
-        margin-bottom: 12px;
-        cursor: pointer;
-        transition: all 0.3s;
+
+    /* ===================================================
+       CARD PRINCIPALE
+    ==================================================== */
+    .form-card {
         background: white;
+        border-radius: 24px;
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.12);
+        padding: 35px 40px;
+        margin-bottom: 30px;
+        transition: box-shadow 0.3s ease;
     }
-    
-    .permission-checkbox:hover {
-        border-color: #4f46e5;
-        background: #f8fafc;
+    .form-card:hover {
+        box-shadow: 0 15px 50px rgba(0, 0, 0, 0.15);
     }
-    
-    .permission-checkbox input {
-        margin-right: 15px;
-        transform: scale(1.2);
-        cursor: pointer;
-    }
-    
-    .permission-checkbox.selected {
-        border-color: #4f46e5;
-        background: #eef2ff;
-    }
-    
-    .option-title {
-        font-weight: 600;
-        font-size: 1rem;
-    }
-    
-    .option-desc {
-        font-size: 0.8rem;
-        color: #64748b;
-        display: block;
-    }
-    
-    .dynamic-select {
-        margin-top: 20px;
-        padding: 15px;
-        background: #f8fafc;
-        border-radius: 12px;
-        display: none;
-    }
-    
-    .dynamic-select.show {
-        display: block;
-        animation: fadeIn 0.3s ease;
-    }
-    
-    @keyframes fadeIn {
-        from {
-            opacity: 0;
-            transform: translateY(-10px);
-        }
-        to {
-            opacity: 1;
-            transform: translateY(0);
-        }
-    }
-    
+
+    /* ===================================================
+       GROUPES DE CHAMPS
+    ==================================================== */
     .form-group {
-        margin-bottom: 20px;
+        margin-bottom: 28px;
     }
-    
     .form-label {
         display: block;
-        margin-bottom: 8px;
         font-weight: 600;
+        font-size: 0.9rem;
+        color: #1e293b;
+        margin-bottom: 8px;
+        letter-spacing: 0.3px;
+    }
+    .form-label .required {
+        color: #ef4444;
+        margin-left: 2px;
+    }
+    .help-text {
+        display: block;
+        margin-top: 6px;
+        font-size: 0.75rem;
+        color: #94a3b8;
+    }
+
+    /* ===================================================
+       CHAMPS DE SAISIE
+    ==================================================== */
+    .form-control-custom {
+        width: 100%;
+        padding: 12px 16px;
+        border: 2px solid #e2e8f0;
+        border-radius: 14px;
+        font-size: 0.95rem;
+        font-family: inherit;
+        transition: border-color 0.2s, box-shadow 0.2s;
+        background: #f8fafc;
         color: #1e293b;
     }
-    
-    /* Styles pour les selects multiples */
-    select[multiple] {
-        min-height: 150px;
-        width: 100%;
-        padding: 8px;
-        border: 2px solid #e2e8f0;
-        border-radius: 12px;
-        font-size: 0.9rem;
+    .form-control-custom:focus {
+        border-color: #4f46e5;
+        outline: none;
+        background: white;
+        box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.15);
     }
-    
-    select[multiple] option {
-        padding: 10px;
-        border-bottom: 1px solid #e2e8f0;
+    textarea.form-control-custom {
+        resize: vertical;
+        min-height: 100px;
+    }
+    select.form-control-custom {
+        appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23475569' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 16px center;
+        padding-right: 40px;
+    }
+    input[type="file"].form-control-custom {
+        padding: 10px 12px;
+        background: #f8fafc;
         cursor: pointer;
     }
-    
-    select[multiple] option:hover {
-        background: #eef2ff;
-    }
-    
-    select[multiple] option:checked {
-        background: #4f46e5 linear-gradient(0deg, #4f46e5 0%, #4f46e5 100%);
+    input[type="file"].form-control-custom::file-selector-button {
+        padding: 8px 18px;
+        border: none;
+        border-radius: 8px;
+        background: #4f46e5;
         color: white;
+        font-weight: 600;
+        cursor: pointer;
+        margin-right: 12px;
+        transition: background 0.2s;
     }
-    
-    /* Sélecteur amélioré avec checkboxes */
+    input[type="file"].form-control-custom::file-selector-button:hover {
+        background: #4338ca;
+    }
+
+    /* ===================================================
+       OPTIONS DE DIFFUSION (checkboxes stylées)
+    ==================================================== */
+    .permission-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+    .permission-option {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        padding: 16px 20px;
+        border: 2px solid #e2e8f0;
+        border-radius: 16px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        background: #fafbfc;
+    }
+    .permission-option:hover {
+        border-color: #a78bfa;
+        background: #f5f3ff;
+    }
+    .permission-option.selected {
+        border-color: #4f46e5;
+        background: #eef2ff;
+        box-shadow: 0 0 0 1px #4f46e5;
+    }
+    .permission-option input[type="checkbox"] {
+        margin-top: 2px;
+        width: 20px;
+        height: 20px;
+        accent-color: #4f46e5;
+        flex-shrink: 0;
+        cursor: pointer;
+    }
+    .permission-option .option-content {
+        flex: 1;
+    }
+    .permission-option .option-title {
+        font-weight: 600;
+        font-size: 1rem;
+        color: #1e293b;
+        display: block;
+    }
+    .permission-option .option-desc {
+        font-size: 0.85rem;
+        color: #64748b;
+        display: block;
+        margin-top: 2px;
+    }
+
+    /* ===================================================
+       MULTI-SELECT (départements / utilisateurs)
+    ==================================================== */
     .multi-select-container {
         border: 2px solid #e2e8f0;
-        border-radius: 12px;
-        max-height: 200px;
+        border-radius: 14px;
+        max-height: 220px;
         overflow-y: auto;
         background: white;
+        margin-top: 8px;
     }
-    
+    .multi-select-container::-webkit-scrollbar {
+        width: 6px;
+    }
+    .multi-select-container::-webkit-scrollbar-thumb {
+        background: #cbd5e1;
+        border-radius: 4px;
+    }
     .multi-select-item {
         display: flex;
         align-items: center;
-        padding: 10px 15px;
-        border-bottom: 1px solid #e2e8f0;
+        padding: 10px 16px;
+        border-bottom: 1px solid #f1f5f9;
         cursor: pointer;
-        transition: all 0.2s;
+        transition: background 0.15s;
     }
-    
+    .multi-select-item:last-child {
+        border-bottom: none;
+    }
     .multi-select-item:hover {
         background: #f8fafc;
     }
-    
-    .multi-select-item input {
-        margin-right: 12px;
-        transform: scale(1.1);
+    .multi-select-item input[type="checkbox"] {
+        margin-right: 14px;
+        width: 18px;
+        height: 18px;
+        accent-color: #4f46e5;
+        flex-shrink: 0;
         cursor: pointer;
     }
-    
     .multi-select-item label {
         flex: 1;
         cursor: pointer;
         margin: 0;
-        font-weight: normal;
+        font-weight: 400;
+        color: #1e293b;
+        font-size: 0.9rem;
     }
-    
-    .card-body {
-        padding: 30px;
+    .multi-select-item.selected {
+        background: #eef2ff;
     }
-    
-    .help-text {
-        display: block;
-        margin-top: 8px;
-        font-size: 0.7rem;
-        color: #64748b;
+
+    /* ===================================================
+       BOUTONS
+    ==================================================== */
+    .btn-submit {
+        background: linear-gradient(135deg, #4f46e5, #7c3aed);
+        border: none;
+        padding: 14px 32px;
+        border-radius: 50px;
+        color: white;
+        font-weight: 600;
+        font-size: 1rem;
+        transition: all 0.3s ease;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        box-shadow: 0 4px 15px rgba(79, 70, 229, 0.3);
+    }
+    .btn-submit:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 8px 25px rgba(79, 70, 229, 0.4);
+    }
+    .btn-submit:active {
+        transform: scale(0.98);
+    }
+    .btn-secondary {
+        background: #f1f5f9;
+        border: none;
+        padding: 14px 32px;
+        border-radius: 50px;
+        color: #475569;
+        font-weight: 600;
+        font-size: 1rem;
+        transition: all 0.3s ease;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+    }
+    .btn-secondary:hover {
+        background: #e2e8f0;
+        color: #1e293b;
+        text-decoration: none;
+    }
+
+    /* ===================================================
+       MESSAGES D'ERREUR / SUCCÈS
+    ==================================================== */
+    .alert {
+        padding: 14px 20px;
+        border-radius: 14px;
+        margin-bottom: 24px;
+        font-weight: 500;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .alert-error {
+        background: #fef2f2;
+        border: 1px solid #fca5a5;
+        color: #991b1b;
+    }
+    .alert-success {
+        background: #f0fdf4;
+        border: 1px solid #86efac;
+        color: #166534;
+    }
+    .alert-warning {
+        background: #fffbeb;
+        border: 1px solid #fcd34d;
+        color: #92400e;
+    }
+    .alert-info {
+        background: #eff6ff;
+        border: 1px solid #93c5fd;
+        color: #1e40af;
+    }
+
+    /* ===================================================
+       RESPONSIVE
+    ==================================================== */
+    @media (max-width: 768px) {
+        .form-card {
+            padding: 20px;
+        }
+        .permission-option {
+            padding: 14px;
+        }
+        .btn-submit, .btn-secondary {
+            width: 100%;
+            justify-content: center;
+        }
+        .d-flex.gap-3 {
+            flex-direction: column;
+        }
+    }
+    @media (max-width: 480px) {
+        .page-header h2 {
+            font-size: 1.4rem;
+        }
+        .form-card {
+            padding: 16px;
+        }
+        .form-control-custom {
+            font-size: 0.9rem;
+            padding: 10px 14px;
+        }
+        .permission-option .option-title {
+            font-size: 0.9rem;
+        }
+        .permission-option .option-desc {
+            font-size: 0.8rem;
+        }
     }
 </style>
 {% endblock %}
 
 {% block main_content %}
-<div class="form-container">
-    <div class="page-header">
-        <h2>
-            <i class="fas fa-file-alt" style="color: #4f46e5;"></i> 
-            Nouveau document
-        </h2>
-        <p>Importez un fichier et choisissez sa diffusion (plusieurs choix possibles)</p>
-    </div>
-    
-    <div class="card-custom">
-        <div class="card-body">
-            <form method="POST" enctype="multipart/form-data" id="documentForm">
-                {% csrf_token %}
-                
-                <div class="form-group">
-                    <label class="form-label">Titre du document *</label>
-                    <input type="text" name="title" class="form-control-custom" required placeholder="Ex: Contrat de vente 2024">
-                </div>
-                
-                <div class="form-group">
-                    <label class="form-label">Description</label>
-                    <textarea name="description" class="form-control-custom" rows="3" placeholder="Description du document..."></textarea>
-                </div>
-                
-                <div class="form-group">
-                    <label class="form-label">Fichier *</label>
-                    <input type="file" name="file" class="form-control-custom" required accept=".pdf,.docx,.zip,.xlsx,.png,.jpg">
-                    <small class="text-muted d-block mt-1">PDF, DOCX, ZIP, XLSX, PNG, JPG (Max 100 MB)</small>
-                </div>
-                
-                <div class="form-group">
-                    <label class="form-label">Catégorie</label>
-                    <select name="category" class="form-control-custom">
-                        <option value="contract">📄 Contrat</option>
-                        <option value="legal">⚖️ Juridique</option>
-                        <option value="financial">💰 Financier</option>
-                        <option value="hr">👥 RH</option>
-                        <option value="technical">🔧 Technique</option>
-                        <option value="other">📁 Autre</option>
-                    </select>
-                </div>
-                
-                <div class="form-group">
-                    <label class="form-label">🔒 Types de diffusion</label>
-                    <p class="text-muted small mb-2">Vous pouvez sélectionner plusieurs options</p>
-                    
-                    <label class="permission-checkbox" id="option-global">
-                        <input type="checkbox" name="permission_types" value="global">
-                        <div>
-                            <span class="option-title">🌍 Globale</span>
-                            <span class="option-desc">Accessible à tous les utilisateurs de la plateforme</span>
-                        </div>
-                    </label>
-                    
-                    <label class="permission-checkbox" id="option-department">
-                        <input type="checkbox" name="permission_types" value="department">
-                        <div>
-                            <span class="option-title">🏢 Département</span>
-                            <span class="option-desc">Limité à certains services/départements</span>
-                        </div>
-                    </label>
-                    
-                    <label class="permission-checkbox" id="option-specific">
-                        <input type="checkbox" name="permission_types" value="specific">
-                        <div>
-                            <span class="option-title">👥 Spécifique</span>
-                            <span class="option-desc">À des personnes précises uniquement</span>
-                        </div>
-                    </label>
-                </div>
-                
-                <!-- Sélecteur pour départements (version améliorée avec checkboxes) -->
-                <div id="department-select" class="dynamic-select">
-                    <label class="form-label">Sélectionner les départements concernés</label>
-                    <div class="multi-select-container" id="department-list">
-                        {% for dept in departments %}
-                        <div class="multi-select-item" onclick="toggleDepartment(this)">
-                            <input type="checkbox" name="departments" value="{{ dept.id }}" id="dept_{{ dept.id }}">
-                            <label for="dept_{{ dept.id }}">{{ dept.name }}</label>
-                        </div>
-                        {% empty %}
-                        <div class="multi-select-item">
-                            <span class="text-muted">Aucun département disponible</span>
-                        </div>
-                        {% endfor %}
-                    </div>
-                    <small class="help-text">Cliquez pour sélectionner/désélectionner un département</small>
-                </div>
-                
-                <!-- Sélecteur pour utilisateurs (version améliorée avec checkboxes) -->
-                <div id="users-select" class="dynamic-select">
-                    <label class="form-label">Sélectionner les destinataires</label>
-                    <div class="multi-select-container" id="users-list">
-                        {% for u in users %}
-                        <div class="multi-select-item" onclick="toggleUser(this)">
-                            <input type="checkbox" name="users" value="{{ u.id }}" id="user_{{ u.id }}">
-                            <label for="user_{{ u.id }}">{{ u.full_name }} - {{ u.email }}</label>
-                        </div>
-                        {% empty %}
-                        <div class="multi-select-item">
-                            <span class="text-muted">Aucun autre utilisateur disponible</span>
-                        </div>
-                        {% endfor %}
-                    </div>
-                    <small class="help-text">Cliquez pour sélectionner/désélectionner un utilisateur</small>
-                </div>
-                
-                <div class="mt-4 d-flex gap-3">
-                    <button type="submit" class="btn-custom">
-                        <i class="fas fa-cloud-upload-alt"></i> Publier
-                    </button>
-                    <a href="{% url 'files' %}" class="btn-outline-custom">
-                        <i class="fas fa-times"></i> Annuler
-                    </a>
-                </div>
-            </form>
+<div class="page-header">
+    <h2><i class="fas fa-file-alt" style="color: #a78bfa; margin-right: 12px;"></i>Nouveau document</h2>
+    <p>Importez un fichier en toute sécurité et définissez sa diffusion</p>
+</div>
+
+<div class="form-card">
+    <!-- Messages -->
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert alert-{{ message.tags }}">
+                <i class="fas {% if message.tags == 'success' %}fa-check-circle{% elif message.tags == 'error' %}fa-exclamation-circle{% elif message.tags == 'warning' %}fa-exclamation-triangle{% else %}fa-info-circle{% endif %}"></i>
+                {{ message }}
+            </div>
+        {% endfor %}
+    {% endif %}
+
+    <form method="POST" enctype="multipart/form-data" id="documentForm">
+        {% csrf_token %}
+
+        <!-- Titre -->
+        <div class="form-group">
+            <label class="form-label" for="id_title">Titre du document <span class="required">*</span></label>
+            <input type="text" name="title" id="id_title" class="form-control-custom" placeholder="Ex: Contrat de vente 2024" required>
         </div>
-    </div>
+
+        <!-- Description -->
+        <div class="form-group">
+            <label class="form-label" for="id_description">Description</label>
+            <textarea name="description" id="id_description" class="form-control-custom" rows="3" placeholder="Brève description du document..."></textarea>
+        </div>
+
+        <!-- Fichier -->
+        <div class="form-group">
+            <label class="form-label" for="id_file">Fichier <span class="required">*</span></label>
+            <input type="file" name="file" id="id_file" class="form-control-custom" required accept=".pdf,.docx,.zip,.xlsx,.png,.jpg,.jpeg,.txt,.md,.pptx">
+            <span class="help-text">Formats acceptés : PDF, DOCX, ZIP, XLSX, PNG, JPG, JPEG, TXT, MD, PPTX — Taille max : 100 Mo</span>
+        </div>
+
+        <!-- Catégorie -->
+        <div class="form-group">
+            <label class="form-label" for="id_category">Catégorie</label>
+            <select name="category" id="id_category" class="form-control-custom">
+                <option value="contract">📄 Contrat</option>
+                <option value="legal">⚖️ Juridique</option>
+                <option value="financial">💰 Financier</option>
+                <option value="hr">👥 RH</option>
+                <option value="technical">🔧 Technique</option>
+                <option value="other" selected>📁 Autre</option>
+            </select>
+        </div>
+
+        <!-- Options de diffusion -->
+        <div class="form-group">
+            <label class="form-label">🔒 Types de diffusion <span class="required">*</span></label>
+            <p class="help-text" style="margin-bottom: 12px;">Sélectionnez au moins une option. Vous pouvez en choisir plusieurs.</p>
+            <div class="permission-grid">
+                <label class="permission-option" id="option-global">
+                    <input type="checkbox" name="permission_types" value="global">
+                    <div class="option-content">
+                        <span class="option-title">🌍 Globale</span>
+                        <span class="option-desc">Accessible à tous les utilisateurs de la plateforme</span>
+                    </div>
+                </label>
+                <label class="permission-option" id="option-department">
+                    <input type="checkbox" name="permission_types" value="department">
+                    <div class="option-content">
+                        <span class="option-title">🏢 Département</span>
+                        <span class="option-desc">Limité à certains services ou départements</span>
+                    </div>
+                </label>
+                <label class="permission-option" id="option-specific">
+                    <input type="checkbox" name="permission_types" value="specific">
+                    <div class="option-content">
+                        <span class="option-title">👥 Spécifique</span>
+                        <span class="option-desc">À des personnes précises uniquement</span>
+                    </div>
+                </label>
+            </div>
+        </div>
+
+        <!-- Sélecteur départements (affiché si département coché) -->
+        <div id="department-select" class="dynamic-select" style="display: none; margin-bottom: 20px;">
+            <label class="form-label">Sélectionner les départements concernés</label>
+            <div class="multi-select-container" id="department-list">
+                {% for dept in departments %}
+                <div class="multi-select-item" data-value="{{ dept.id }}">
+                    <input type="checkbox" name="departments" value="{{ dept.id }}" id="dept_{{ dept.id }}">
+                    <label for="dept_{{ dept.id }}">{{ dept.name }}</label>
+                </div>
+                {% empty %}
+                <div class="multi-select-item"><span class="text-muted">Aucun département disponible</span></div>
+                {% endfor %}
+            </div>
+            <span class="help-text">Cliquez sur un élément pour le sélectionner/désélectionner.</span>
+        </div>
+
+        <!-- Sélecteur utilisateurs (affiché si spécifique coché) -->
+        <div id="users-select" class="dynamic-select" style="display: none; margin-bottom: 20px;">
+            <label class="form-label">Sélectionner les destinataires</label>
+            <div class="multi-select-container" id="users-list">
+                {% for u in users %}
+                <div class="multi-select-item" data-value="{{ u.id }}">
+                    <input type="checkbox" name="users" value="{{ u.id }}" id="user_{{ u.id }}">
+                    <label for="user_{{ u.id }}">{{ u.full_name }} — {{ u.email }}</label>
+                </div>
+                {% empty %}
+                <div class="multi-select-item"><span class="text-muted">Aucun autre utilisateur disponible</span></div>
+                {% endfor %}
+            </div>
+            <span class="help-text">Cliquez sur un élément pour le sélectionner/désélectionner.</span>
+        </div>
+
+        <!-- Boutons -->
+        <div class="d-flex gap-3 mt-4 flex-wrap">
+            <button type="submit" class="btn-submit">
+                <i class="fas fa-cloud-upload-alt"></i> Publier
+            </button>
+            <a href="{% url 'files' %}" class="btn-secondary">
+                <i class="fas fa-times"></i> Annuler
+            </a>
+        </div>
+    </form>
 </div>
 
 <script>
-    const checkboxGlobal = document.querySelector('input[value="global"]');
-    const checkboxDepartment = document.querySelector('input[value="department"]');
-    const checkboxSpecific = document.querySelector('input[value="specific"]');
-    const departmentDiv = document.getElementById('department-select');
-    const usersDiv = document.getElementById('users-select');
-    const options = document.querySelectorAll('.permission-checkbox');
-    
-    let selectedCount = 0;
-    
-    function updateUI() {
-        selectedCount = 0;
-        if (checkboxGlobal && checkboxGlobal.checked) selectedCount++;
-        if (checkboxDepartment && checkboxDepartment.checked) selectedCount++;
-        if (checkboxSpecific && checkboxSpecific.checked) selectedCount++;
-        
-        const checkboxes = [checkboxGlobal, checkboxDepartment, checkboxSpecific];
-        checkboxes.forEach(cb => {
-            if (cb && !cb.checked && selectedCount >= 2) {
-                cb.disabled = true;
-            } else if (cb) {
-                cb.disabled = false;
+    (function() {
+        const form = document.getElementById('documentForm');
+        const checkboxes = document.querySelectorAll('input[name="permission_types"]');
+        const optionGlobal = document.getElementById('option-global');
+        const optionDepartment = document.getElementById('option-department');
+        const optionSpecific = document.getElementById('option-specific');
+        const deptDiv = document.getElementById('department-select');
+        const usersDiv = document.getElementById('users-select');
+        const multiItems = document.querySelectorAll('.multi-select-item');
+
+        // Gestion de l'affichage des sélecteurs multiples
+        function updateVisibility() {
+            const deptChecked = document.querySelector('input[name="permission_types"][value="department"]')?.checked;
+            const specificChecked = document.querySelector('input[name="permission_types"][value="specific"]')?.checked;
+            deptDiv.style.display = deptChecked ? 'block' : 'none';
+            usersDiv.style.display = specificChecked ? 'block' : 'none';
+
+            // Désactiver les checkboxes internes si la section est masquée
+            if (!deptChecked) {
+                document.querySelectorAll('input[name="departments"]').forEach(cb => cb.checked = false);
             }
-        });
-        
-        if (checkboxDepartment && checkboxDepartment.checked) {
-            departmentDiv.classList.add('show');
-        } else if (departmentDiv) {
-            departmentDiv.classList.remove('show');
-            // Décocher tous les départements si la case est décochée
-            document.querySelectorAll('input[name="departments"]').forEach(cb => cb.checked = false);
-        }
-        
-        if (checkboxSpecific && checkboxSpecific.checked) {
-            usersDiv.classList.add('show');
-        } else if (usersDiv) {
-            usersDiv.classList.remove('show');
-            // Décocher tous les utilisateurs si la case est décochée
-            document.querySelectorAll('input[name="users"]').forEach(cb => cb.checked = false);
-        }
-    }
-    
-    // Fonction pour toggle les départements
-    function toggleDepartment(element) {
-        const checkbox = element.querySelector('input');
-        if (checkbox) {
-            checkbox.checked = !checkbox.checked;
-            if (checkbox.checked) {
-                element.style.background = '#eef2ff';
-            } else {
-                element.style.background = '';
+            if (!specificChecked) {
+                document.querySelectorAll('input[name="users"]').forEach(cb => cb.checked = false);
             }
         }
-    }
-    
-    // Fonction pour toggle les utilisateurs
-    function toggleUser(element) {
-        const checkbox = element.querySelector('input');
-        if (checkbox) {
-            checkbox.checked = !checkbox.checked;
-            if (checkbox.checked) {
-                element.style.background = '#eef2ff';
-            } else {
-                element.style.background = '';
-            }
-        }
-    }
-    
-    // Ajouter l'effet visuel au clic sur les items
-    document.querySelectorAll('.multi-select-item').forEach(item => {
-        const cb = item.querySelector('input');
-        if (cb && cb.checked) {
-            item.style.background = '#eef2ff';
-        }
-    });
-    
-    options.forEach(opt => {
-        const checkbox = opt.querySelector('input');
-        if (checkbox) {
-            checkbox.addEventListener('change', function() {
-                if (this.checked) {
-                    opt.classList.add('selected');
-                } else {
-                    opt.classList.remove('selected');
+
+        // Gestion du surlignage des options de diffusion
+        function updateSelectedClass() {
+            checkboxes.forEach(cb => {
+                const parent = cb.closest('.permission-option');
+                if (parent) {
+                    if (cb.checked) {
+                        parent.classList.add('selected');
+                    } else {
+                        parent.classList.remove('selected');
+                    }
                 }
-                updateUI();
             });
         }
-    });
-    
-    updateUI();
+
+        // Gestion du surlignage des items dans les multi-select
+        function updateMultiSelectItems() {
+            document.querySelectorAll('.multi-select-item').forEach(item => {
+                const cb = item.querySelector('input[type="checkbox"]');
+                if (cb && cb.checked) {
+                    item.classList.add('selected');
+                } else {
+                    item.classList.remove('selected');
+                }
+            });
+        }
+
+        // Écouteurs sur les checkboxes de diffusion
+        checkboxes.forEach(cb => {
+            cb.addEventListener('change', function() {
+                updateSelectedClass();
+                updateVisibility();
+                // Désactiver les autres si 2 déjà sélectionnés (optionnel)
+                const checked = document.querySelectorAll('input[name="permission_types"]:checked');
+                if (checked.length >= 2) {
+                    checkboxes.forEach(c => {
+                        if (!c.checked) c.disabled = true;
+                    });
+                } else {
+                    checkboxes.forEach(c => c.disabled = false);
+                }
+            });
+        });
+
+        // Écouteurs sur les items des multi-select (toggle au clic sur la ligne)
+        multiItems.forEach(item => {
+            item.addEventListener('click', function(e) {
+                // Éviter de déclencher deux fois si on clique sur la checkbox
+                if (e.target.tagName === 'INPUT') return;
+                const cb = this.querySelector('input[type="checkbox"]');
+                if (cb) {
+                    cb.checked = !cb.checked;
+                    // Déclencher l'événement change pour mettre à jour l'UI
+                    cb.dispatchEvent(new Event('change'));
+                    updateMultiSelectItems();
+                }
+            });
+            // Mettre à jour l'UI quand la checkbox change
+            const cb = item.querySelector('input[type="checkbox"]');
+            if (cb) {
+                cb.addEventListener('change', function() {
+                    updateMultiSelectItems();
+                });
+            }
+        });
+
+        // Initialisation
+        updateSelectedClass();
+        updateVisibility();
+        updateMultiSelectItems();
+
+        // Validation avant soumission
+        form.addEventListener('submit', function(e) {
+            const checked = document.querySelectorAll('input[name="permission_types"]:checked');
+            if (checked.length === 0) {
+                e.preventDefault();
+                alert('Veuillez sélectionner au moins un type de diffusion.');
+                return;
+            }
+            // Vérifier si département ou spécifique sont sélectionnés sans cibles
+            const deptChecked = document.querySelector('input[name="permission_types"][value="department"]')?.checked;
+            const specificChecked = document.querySelector('input[name="permission_types"][value="specific"]')?.checked;
+            if (deptChecked) {
+                const deptTargets = document.querySelectorAll('input[name="departments"]:checked');
+                if (deptTargets.length === 0) {
+                    e.preventDefault();
+                    alert('Vous avez sélectionné "Département" mais aucun département n\'est choisi. Veuillez en sélectionner au moins un.');
+                    return;
+                }
+            }
+            if (specificChecked) {
+                const userTargets = document.querySelectorAll('input[name="users"]:checked');
+                if (userTargets.length === 0) {
+                    e.preventDefault();
+                    alert('Vous avez sélectionné "Spécifique" mais aucun utilisateur n\'est choisi. Veuillez en sélectionner au moins un.');
+                    return;
+                }
+            }
+        });
+    })();
 </script>
 {% endblock %}

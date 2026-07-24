@@ -13,6 +13,9 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 import os
 import base64
 from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # La Master Key doit être une chaîne base64 de 32 octets (Fernet)
 MASTER_KEY = os.environ.get('DOCUSAFE_MASTER_KEY')

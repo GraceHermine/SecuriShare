@@ -2,7 +2,9 @@ import csv
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
 import os
+from django.urls import reverse
 from django.db import transaction
 from django.core.files.base import ContentFile
 from django.contrib import messages
@@ -30,6 +32,8 @@ from .models import ActivityLog, Document, DocumentAccessPolicy, DocumentCryptoM
 from authentification.models import AllowedIPRange, RemoteAccessRequest, UserDepartment, Department, User, LoginAttempt
 
 # Create your views here.
+
+logger = logging.getLogger(__name__)
 
 # CHiffrement et déchifrement AES-256-GCM pour les fichiers uploadés et téléchargés
 
@@ -231,113 +235,78 @@ def files_view(request):
 @login_required
 def download_document(request, slug):
     """
-    Téléchargement d'un document avec déchiffrement réel AES-256-GCM.
-    Vérifie les accès via DocumentAccessPolicy et vérifie l'intégrité du fichier via SHA-256.
+    Téléchargement d'un document avec déchiffrement AES-256-GCM.
+    Reprend exactement la logique de preview_document.
     """
     document = get_object_or_404(Document, slug=slug)
     user = request.user
 
-    # 1. Vérification des droits d'accès (Zero Trust)
     if not user_can_access_document(user, document):
-        messages.error(request, "Vous n'avez pas accès à ce document.")
+        messages.error(request, "Accès refusé.")
         return redirect('files')
 
-    # 2. Tentative de déchiffrement
     try:
-        crypto_meta = document.crypto_meta  # OneToOne avec DocumentCryptoMeta
+        crypto_meta = document.crypto_meta
     except DocumentCryptoMeta.DoesNotExist:
-        # Si le document n'a pas de métadonnées de chiffrement (ancien format ou fichier non chiffré)
-        # On le sert en clair (mais avec un avertissement)
-        messages.warning(request, "Ce document n'est pas chiffré. Veuillez contacter l'administrateur.")
+        # non chiffré
         response = FileResponse(document.file.open(), content_type=document.file_type or 'application/octet-stream')
         response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        
         ActivityLog.objects.create(
-            user=request.user,
+            user=user,
             action=ActivityLog.Action.DOWNLOAD,
-            description=f"Téléchargement d'un document non chiffré: {document.title}",
+            description=f"Téléchargement non chiffré: {document.title}",
             document=document,
             ip_address=get_client_ip(request)
         )
         return response
 
-    # 3. Lire le fichier chiffré depuis le disque
     try:
         encrypted_blob = document.file.read()
-    except Exception as e:
-        messages.error(request, f"Erreur lors de la lecture du fichier : {str(e)}")
-        return redirect('files')
+        logger.info(f"download_document: blob size={len(encrypted_blob)}")
 
-    # 4. Déchiffrer avec vérification du tag (utiliser la fonction utilitaire)
-    try:
-        # Récupération de la Master Key depuis settings
+        # Récupération des clés
         fernet = Fernet(settings.MASTER_KEY.encode())
-        
-        # Extraire les composants
         wrapped_dek = crypto_meta.wrapped_dek
-        iv_hex = crypto_meta.iv
-        tag_hex = crypto_meta.auth_tag
-        
-        # Déchiffrer la DEK (Data Encryption Key)
+        iv = bytes.fromhex(crypto_meta.iv)
+        tag = bytes.fromhex(crypto_meta.auth_tag)
+
         dek = fernet.decrypt(wrapped_dek.encode())
-        
-        # Récupérer IV et Tag
-        iv = bytes.fromhex(iv_hex)
-        tag = bytes.fromhex(tag_hex)
-        
-        # Le blob contient IV + Ciphertext + Tag. On extrait le ciphertext (entre IV et Tag)
-        # Si vous stockez uniquement le ciphertext pur, ajustez cette partie.
-        # Ici on suppose que le fichier contient IV + Ciphertext + Tag (comme produit par encrypt_file_content)
-        ciphertext = encrypted_blob[12:-16]  # On retire l'IV (12) et le Tag (16)
-        
-        # Déchiffrer avec vérification du tag
+        # Extraction du ciphertext : on suppose que le blob = IV + ciphertext + tag (12+16)
+        ciphertext = encrypted_blob[12:-16]
+        logger.info(f"ciphertext size={len(ciphertext)}")
+
         cipher = AES.new(dek, AES.MODE_GCM, nonce=iv)
         decrypted_data = cipher.decrypt_and_verify(ciphertext, tag)
-        
-    except ValueError as e:
-        # Tag invalide => fichier corrompu ou altéré
-        messages.error(request, "Le fichier est corrompu ou a été modifié. Téléchargement bloqué pour sécurité.")
+        logger.info(f"decrypted size={len(decrypted_data)}")
+
+        # Vérification hash
+        if document.file_hash:
+            computed_hash = hashlib.sha256(decrypted_data).hexdigest()
+            if computed_hash != document.file_hash:
+                raise ValueError("Hash mismatch")
+
+    except Exception as e:
+        logger.exception("Erreur déchiffrement download")
+        messages.error(request, f"Erreur de déchiffrement : {e}")
         ActivityLog.objects.create(
-            user=request.user,
+            user=user,
             action=ActivityLog.Action.DOWNLOAD,
-            description=f"Échec de déchiffrement (tag invalide) pour {document.title}",
+            description=f"Échec déchiffrement: {document.title}",
             document=document,
             ip_address=get_client_ip(request)
         )
         return redirect('files')
-    except Exception as e:
-        # Autres erreurs (clé incorrecte, etc.)
-        messages.error(request, f"Erreur de déchiffrement : {str(e)}")
-        return redirect('files')
 
-    # 5. (Optionnel) Vérification de l'intégrité du contenu original via le hash
-    if document.file_hash:
-        computed_hash = hashlib.sha256(decrypted_data).hexdigest()
-        if computed_hash != document.file_hash:
-            # Le contenu déchiffré ne correspond pas au hash original => fichier corrompu
-            messages.error(request, "L'intégrité du fichier est compromise. Téléchargement bloqué.")
-            ActivityLog.objects.create(
-                user=request.user,
-                action=ActivityLog.Action.DOWNLOAD,
-                description=f"Échec de vérification d'intégrité pour {document.title} (hash mismatch)",
-                document=document,
-                ip_address=get_client_ip(request)
-            )
-            return redirect('files')
-
-    # 6. Journalisation réussie
     ActivityLog.objects.create(
-        user=request.user,
+        user=user,
         action=ActivityLog.Action.DOWNLOAD,
-        description=f"Téléchargement du document déchiffré: {document.title}",
+        description=f"Téléchargement réussi: {document.title}",
         document=document,
         ip_address=get_client_ip(request)
     )
 
-    # 7. Retourner le contenu déchiffré
     response = HttpResponse(decrypted_data, content_type=document.file_type or 'application/octet-stream')
     response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-    response['X-Decrypted'] = 'AES-256-GCM'
     return response
 
 
@@ -968,6 +937,52 @@ def update_document_permissions(request, slug):
     }
     return render(request, 'update_permissions.html', context)
 
+@login_required
+def preview_document(request, slug):
+    """
+    Prévisualisation d'un document (déchiffré).
+    Utilisé pour afficher PDF, images, etc. dans le navigateur.
+    """
+    document = get_object_or_404(Document, slug=slug)
+    user = request.user
+
+    # Vérifier les droits d'accès
+    if not user_can_access_document(user, document):
+        return HttpResponse("Accès refusé", status=403)
+
+    # Vérifier si le document a des métadonnées de chiffrement
+    try:
+        crypto_meta = document.crypto_meta
+    except DocumentCryptoMeta.DoesNotExist:
+        # Fichier non chiffré : on le sert directement
+        response = HttpResponse(document.file.open(), content_type=document.file_type or 'application/octet-stream')
+        response['Content-Disposition'] = f'inline; filename="{document.title}"'
+        return response
+
+    try:
+        # Lire le fichier chiffré
+        encrypted_blob = document.file.read()
+
+        # Déchiffrer (même logique que download_document)
+        fernet = Fernet(settings.MASTER_KEY.encode())
+        wrapped_dek = crypto_meta.wrapped_dek
+        iv = bytes.fromhex(crypto_meta.iv)
+        tag = bytes.fromhex(crypto_meta.auth_tag)
+
+        dek = fernet.decrypt(wrapped_dek.encode())
+        ciphertext = encrypted_blob[12:-16]  # IV + Ciphertext + Tag
+
+        cipher = AES.new(dek, AES.MODE_GCM, nonce=iv)
+        decrypted_data = cipher.decrypt_and_verify(ciphertext, tag)
+
+    except Exception as e:
+        return HttpResponse(f"Erreur de déchiffrement : {str(e)}", status=500)
+
+    # Déterminer le type MIME pour l'affichage inline
+    content_type = document.file_type or 'application/octet-stream'
+    response = HttpResponse(decrypted_data, content_type=content_type)
+    response['Content-Disposition'] = f'inline; filename="{document.title}"'
+    return response
 
 @login_required
 def view_document(request, slug):
@@ -999,7 +1014,7 @@ def view_document(request, slug):
             messages.error(request, "Vous n'avez pas accès à ce document.")
             return redirect('files')
     else:
-        has_access = True  # propriétaire ou superadmin
+        has_access = True
 
     # ── Journalisation ─────────────────────────────────────────────
     ActivityLog.objects.create(
@@ -1019,7 +1034,6 @@ def view_document(request, slug):
             import os
             if os.path.exists(document.file.path):
                 file_exists = True
-                file_url = document.file.url
                 file_type = document.file.name.split('.')[-1].lower()
             else:
                 messages.warning(request, "Le fichier associé à ce document est introuvable.")
@@ -1031,11 +1045,7 @@ def view_document(request, slug):
 
     # ── Politiques d'accès (pour affichage) ──────────────────────
     active_policies = document.access_policies.filter(is_active=True)
-
-    # On construit des listes pour le template (compatibilité)
-    # On peut aussi passer directement les politiques
-    permissions = None  # plus utilisé, mais on peut garder pour template
-    shares = active_policies  # on expose les politiques comme partages
+    shares = active_policies
 
     # ── Types de fichiers visualisables en ligne ──────────────────
     viewable_types = [
@@ -1044,6 +1054,12 @@ def view_document(request, slug):
         'txt', 'md', 'py', 'js', 'html', 'css', 'json', 'xml', 'yml', 'yaml', 'sh', 'bat', 'ps1'
     ]
     can_view_inline = file_exists and file_type in viewable_types
+
+    # 🔥 GÉNÉRER L'URL DE PRÉVISUALISATION (déchiffrée) 🔥
+    if can_view_inline:
+        file_url = reverse('preview_document', kwargs={'slug': document.slug})
+    else:
+        file_url = None  # Pas de prévisualisation pour ce type de fichier
 
     # ── Contexte ──────────────────────────────────────────────────
     context = {
@@ -1054,16 +1070,14 @@ def view_document(request, slug):
         'file_type': file_type,
         'file_url': file_url,
         'versions': versions,
-        'shares': shares,                     # nouvelles politiques
+        'shares': shares,
         'total_versions': versions.count(),
         'category_choices': Document.Category.choices,
         'status_choices': Document.Status.choices,
-        # Pour compatibilité, on garde ces clés vides ou adaptées
-        'permissions': None,                  # obsolète
-        'permission_type_choices': [],        # plus utilisé
+        'permissions': None,
+        'permission_type_choices': [],
         'users': User.objects.exclude(id=user.id),
         'departments': Department.objects.all(),
-        # Optionnel : ajouter la crypto_meta pour savoir si chiffré
         'is_encrypted': hasattr(document, 'crypto_meta'),
     }
     return render(request, 'view_document.html', context)
