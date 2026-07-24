@@ -9,6 +9,8 @@ urlpatterns = [
     path('files/', views.files_view, name='files'),
     path('settings/', views.settings_view, name='settings'),
 
+    path('admin/approve-requests/', views.admin_approve_requests, name='admin_approve_requests'),
+
     # ── Endpoints avec SLUG  ───────────────────
     path('api/upload/', views.upload_document, name='api_upload'),
     path('api/download/<slug:slug>/', views.download_document, name='api_download'),

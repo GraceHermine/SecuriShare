@@ -19,7 +19,7 @@ from datetime import timedelta
 
 from user.models import ActivityLog
 
-from .models import User, LoginAttempt, PasswordResetCode   
+from .models import RemoteAccessRequest, User, LoginAttempt, PasswordResetCode   
 
 
 # ════════════════════════════════════════════════════════
@@ -544,4 +544,12 @@ def reset_password_view(request, token):
         return redirect('login')
 
     return render(request, 'reset_password.html', context)
+
+@login_required
+def access_pending_view(request):
+    pending_requests = RemoteAccessRequest.objects.filter(
+        user=request.user,
+        status='pending'
+    ).order_by('-requested_at')
+    return render(request, 'access_pending.html', {'pending_requests': pending_requests})
 

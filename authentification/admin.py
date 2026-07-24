@@ -1,11 +1,13 @@
 from django.contrib import admin
+from django.utils import timezone
+from django.contrib import messages
 
 # Register your models here.
 # from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
 from .models import (
-    Department, User, PasswordResetCode, LoginAttempt, UserDepartment,
+    AllowedIPRange, Department, RemoteAccessRequest, User, PasswordResetCode, LoginAttempt, UserDepartment,
     # Document, DocumentShare, DocumentVersion,
     # ActivityLog, Notification, AccessRequest, SupportTicket
 )
@@ -62,6 +64,134 @@ class UserDepartmentAdmin(admin.ModelAdmin):
     list_display = ('user', 'department', 'role', 'joined_at')
     list_filter = ('department', 'role')
 
+# =============================================================
+# ADMIN pour AllowedIPRange
+# =============================================================
+
+@admin.register(AllowedIPRange)
+class AllowedIPRangeAdmin(admin.ModelAdmin):
+    list_display = ('ip_range', 'user_display', 'is_active', 'description', 'created_at')
+    list_filter = ('is_active', 'user', 'created_at')
+    search_fields = ('ip_range', 'description', 'user__email', 'user__nom', 'user__prenom')
+    list_editable = ('is_active',)  # permet d'activer/désactiver directement depuis la liste
+    raw_id_fields = ('user',)  # pour éviter les menus déroulants trop longs
+    fields = ('user', 'ip_range', 'is_active', 'description')
+    readonly_fields = ('created_at',)
+
+    def user_display(self, obj):
+        if obj.user:
+            return obj.user.full_name or obj.user.email
+        return "🌍 Global"
+    user_display.short_description = "Utilisateur / Global"
+    user_display.admin_order_field = 'user'
+
+    # Pour faciliter l'ajout de plages globales (user=None)
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        if not obj:  # nouvelle création
+            form.base_fields['user'].required = False
+        return form
+
+    # Action pour désactiver toutes les plages sélectionnées
+    actions = ['deactivate_selected', 'activate_selected']
+
+    def deactivate_selected(self, request, queryset):
+        updated = queryset.update(is_active=False)
+        self.message_user(request, f"{updated} plages IP désactivées.", messages.SUCCESS)
+    deactivate_selected.short_description = "Désactiver les plages sélectionnées"
+
+    def activate_selected(self, request, queryset):
+        updated = queryset.update(is_active=True)
+        self.message_user(request, f"{updated} plages IP activées.", messages.SUCCESS)
+    activate_selected.short_description = "Activer les plages sélectionnées"
+
+
+# =============================================================
+# ADMIN pour RemoteAccessRequest
+# =============================================================
+
+@admin.register(RemoteAccessRequest)
+class RemoteAccessRequestAdmin(admin.ModelAdmin):
+    list_display = ('user', 'ip_address', 'status_colored', 'requested_at', 'reviewed_by', 'reviewed_at')
+    list_filter = ('status', 'requested_at', 'reviewed_at')
+    search_fields = ('user__email', 'user__nom', 'user__prenom', 'ip_address', 'user_agent')
+    readonly_fields = ('requested_at', 'user_agent')
+    raw_id_fields = ('user', 'reviewed_by')
+
+    fieldsets = (
+        ("Demande", {
+            'fields': ('user', 'ip_address', 'user_agent', 'location')
+        }),
+        ("Traitement", {
+            'fields': ('status', 'reviewed_by', 'reviewed_at')
+        }),
+        ("Dates", {
+            'fields': ('requested_at', 'expires_at'),
+            'classes': ('collapse',)
+        })
+    )
+
+    def status_colored(self, obj):
+        colors = {
+            'pending': 'orange',
+            'approved': 'green',
+            'rejected': 'red'
+        }
+        color = colors.get(obj.status, 'black')
+        return f'<span style="color:{color};font-weight:bold;">{obj.get_status_display()}</span>'
+    status_colored.short_description = "Statut"
+    status_colored.allow_tags = True
+
+    # Actions personnalisées pour approuver/rejeter en masse
+    actions = ['approve_requests', 'reject_requests']
+
+    def approve_requests(self, request, queryset):
+        count = 0
+        for req in queryset.filter(status='pending'):
+            req.status = 'approved'
+            req.reviewed_by = request.user
+            req.reviewed_at = timezone.now()
+            req.save()
+
+            # Ajouter automatiquement l'IP à AllowedIPRange pour l'utilisateur
+            AllowedIPRange.objects.get_or_create(
+                user=req.user,
+                ip_range=req.ip_address,
+                defaults={
+                    'is_active': True,
+                    'description': f"Approuvé par {request.user.email} le {timezone.now()}"
+                }
+            )
+            count += 1
+        self.message_user(request, f"{count} demande(s) approuvée(s) et IP ajoutée(s) aux autorisations.", messages.SUCCESS)
+    approve_requests.short_description = "Approuver les demandes sélectionnées"
+
+    def reject_requests(self, request, queryset):
+        count = queryset.filter(status='pending').update(
+            status='rejected',
+            reviewed_by=request.user,
+            reviewed_at=timezone.now()
+        )
+        self.message_user(request, f"{count} demande(s) rejetée(s).", messages.WARNING)
+    reject_requests.short_description = "Rejeter les demandes sélectionnées"
+
+    # Pour les demandes en attente, on peut ajouter des boutons personnalisés dans la vue de détail
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if 'delete_selected' in actions:
+            del actions['delete_selected']  # on évite de supprimer des demandes par erreur
+        return actions
+
+    # Personnalisation de la page de changement pour afficher un message si la demande est traitée
+    def change_view(self, request, object_id, form_url='', extra_context=None):
+        extra_context = extra_context or {}
+        try:
+            obj = self.get_object(request, object_id)
+            if obj and obj.status == 'pending':
+                extra_context['pending_message'] = "⚠️ Cette demande est encore en attente. Vous pouvez l'approuver ou la rejeter ci-dessous."
+        except:
+            pass
+        return super().change_view(request, object_id, form_url, extra_context=extra_context)
 
 # @admin.register(Document)
 # class DocumentAdmin(admin.ModelAdmin):

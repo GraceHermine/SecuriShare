@@ -3,6 +3,7 @@ from django.utils.text import slugify
 from django.db import models
 from django.utils import timezone
 import pyotp
+import ipaddress
 from django.utils.translation import gettext_lazy as _
 from django.core.validators import RegexValidator
 from django.contrib.auth.models import AbstractUser, BaseUserManager, Group, Permission
@@ -152,7 +153,96 @@ class User(AbstractUser):
     def verify_mfa_code(self, code):
         totp = pyotp.TOTP(self.mfa_secret)
         return totp.verify(code)
- 
+
+# =============================================================
+# Allowed IP Range Model
+# =============================================================
+class AllowedIPRange(models.Model):
+    """
+    Plage d'IP autorisées pour un utilisateur ou globalement.
+    - Si user est null, la plage est globale (pour tous).
+    - ip_range peut être une IP unique (ex: 192.168.1.1) ou un CIDR (ex: 192.168.0.0/24).
+    """
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='allowed_ip_ranges'
+    )
+    ip_range = models.CharField(max_length=50, help_text="Ex: 192.168.1.1 ou 192.168.0.0/24")
+    is_active = models.BooleanField(default=True)
+    description = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Plage IP autorisée"
+        verbose_name_plural = "Plages IP autorisées"
+
+    def __str__(self):
+        return f"{self.ip_range} ({self.user or 'Global'})"
+
+    @staticmethod
+    def is_ip_allowed(ip_str, user=None):
+        """
+        Vérifie si une IP est autorisée pour un utilisateur donné.
+        """
+        ip = ipaddress.ip_address(ip_str)
+        # Récupérer les plages : soit globales, soit spécifiques à l'utilisateur
+        qs = AllowedIPRange.objects.filter(is_active=True)
+        if user:
+            qs = qs.filter(models.Q(user=user) | models.Q(user__isnull=True))
+        else:
+            qs = qs.filter(user__isnull=True)
+
+        for allowed in qs:
+            try:
+                # Tester si l'IP est dans la plage (CIDR) ou égale
+                if '/' in allowed.ip_range:
+                    network = ipaddress.ip_network(allowed.ip_range, strict=False)
+                    if ip in network:
+                        return True
+                else:
+                    if ip == ipaddress.ip_address(allowed.ip_range):
+                        return True
+            except ValueError:
+                continue
+        return False
+
+# =============================================================
+# Remote Access Request Model
+# =============================================================
+
+class RemoteAccessRequest(models.Model):
+    STATUS_CHOICES = [
+        ('pending', 'En attente'),
+        ('approved', 'Approuvée'),
+        ('rejected', 'Rejetée'),
+    ]
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='remote_access_requests')
+    ip_address = models.GenericIPAddressField()
+    user_agent = models.TextField()
+    location = models.CharField(max_length=255, blank=True, null=True)  # optionnel (geoip)
+    requested_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_requests'
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)  # pour auto-expiration
+
+    def is_expired(self):
+        if self.expires_at:
+            return timezone.now() > self.expires_at
+        return False
+
+    def __str__(self):
+        return f"{self.user.email} - {self.ip_address} - {self.status}"
  
 # =============================================================
 # PASSWORD RESET

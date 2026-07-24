@@ -67,6 +67,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'authentification.middleware.RemoteAccessMiddleware',  # Ajout du middleware de vérification d'accès distant
 ]
 
 ROOT_URLCONF = 'share.urls'

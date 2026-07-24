@@ -1,0 +1,155 @@
+{% extends 'base/base.html' %}
+{% load static %}
+
+{% block title %}Connexion en attente d'approbation{% endblock %}
+
+{% block extra_css %}
+<style>
+    .pending-container {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 20px;
+    }
+    .pending-card {
+        background: white;
+        border-radius: 24px;
+        padding: 40px 50px;
+        max-width: 600px;
+        width: 100%;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        text-align: center;
+    }
+    .pending-card .icon {
+        font-size: 4rem;
+        color: #f59e0b;
+        margin-bottom: 20px;
+    }
+    .pending-card h1 {
+        font-size: 1.8rem;
+        font-weight: 700;
+        color: #1e293b;
+        margin-bottom: 15px;
+    }
+    .pending-card p {
+        color: #475569;
+        line-height: 1.6;
+        margin-bottom: 20px;
+    }
+    .pending-card .info-box {
+        background: #f8fafc;
+        border-radius: 12px;
+        padding: 15px 20px;
+        text-align: left;
+        margin-bottom: 25px;
+    }
+    .pending-card .info-box .info-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 6px 0;
+        font-size: 0.9rem;
+    }
+    .pending-card .info-box .label {
+        color: #64748b;
+        font-weight: 500;
+    }
+    .pending-card .info-box .value {
+        color: #1e293b;
+        font-weight: 600;
+    }
+    .btn-refresh {
+        display: inline-block;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        padding: 12px 30px;
+        border: none;
+        border-radius: 50px;
+        font-weight: 600;
+        font-size: 1rem;
+        cursor: pointer;
+        transition: transform 0.2s, box-shadow 0.2s;
+        text-decoration: none;
+    }
+    .btn-refresh:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 8px 20px rgba(102,126,234,0.4);
+    }
+    .btn-logout {
+        display: inline-block;
+        margin-top: 15px;
+        color: #64748b;
+        text-decoration: underline;
+        font-size: 0.9rem;
+    }
+    .btn-logout:hover {
+        color: #ef4444;
+    }
+    @media (max-width: 480px) {
+        .pending-card {
+            padding: 25px 20px;
+        }
+        .pending-card h1 {
+            font-size: 1.4rem;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="pending-container">
+    <div class="pending-card">
+        <div class="icon">
+            <i class="fas fa-clock"></i>
+        </div>
+        <h1>Connexion en attente d'approbation</h1>
+        <p>
+            Votre tentative de connexion depuis une nouvelle localisation a été détectée.
+            Un administrateur doit approuver cette demande avant que vous puissiez accéder
+            à vos documents.
+        </p>
+
+        <div class="info-box">
+            <div class="info-row">
+                <span class="label">Adresse IP</span>
+                <span class="value">{{ pending_requests.0.ip_address|default:"Inconnue" }}</span>
+            </div>
+            <div class="info-row">
+                <span class="label">Date de la demande</span>
+                <span class="value">{{ pending_requests.0.requested_at|date:"d/m/Y à H:i"|default:"--" }}</span>
+            </div>
+            <div class="info-row">
+                <span class="label">Statut</span>
+                <span class="value" style="color: #f59e0b;">En attente</span>
+            </div>
+        </div>
+
+        <p style="font-size: 0.9rem; color: #94a3b8;">
+            <i class="fas fa-info-circle"></i> Vous serez automatiquement redirigé(e) dès que
+            votre demande sera approuvée. Vous pouvez également rafraîchir cette page
+            pour vérifier l'état.
+        </p>
+
+        <div>
+            <button class="btn-refresh" onclick="window.location.reload();">
+                <i class="fas fa-sync-alt"></i> Vérifier l'état
+            </button>
+        </div>
+
+        <div>
+            <a href="{% url 'logout' %}" class="btn-logout">
+                <i class="fas fa-sign-out-alt"></i> Se déconnecter
+            </a>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Optionnel : rafraîchir automatiquement toutes les 30 secondes pour vérifier le statut
+    // Attention, cela pourrait être lourd. On peut laisser l'utilisateur cliquer sur le bouton.
+    // setTimeout(function(){
+    //     window.location.reload();
+    // }, 30000);
+</script>
+{% endblock %}

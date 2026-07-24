@@ -27,7 +27,7 @@ from .crypto_utils import encrypt_file_content
 from .permissions import user_can_access_document
 from authentification.views import get_client_ip
 from .models import ActivityLog, Document, DocumentAccessPolicy, DocumentCryptoMeta, DocumentVersion, Notification
-from authentification.models import UserDepartment, Department, User, LoginAttempt
+from authentification.models import AllowedIPRange, RemoteAccessRequest, UserDepartment, Department, User, LoginAttempt
 
 # Create your views here.
 
@@ -1183,6 +1183,50 @@ def update_document(request, slug):
     
     messages.success(request, "Document mis à jour avec succès.")
     return redirect('view_document', slug=document.slug)
+
+@login_required
+def admin_approve_requests(request):
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+
+    pending_requests = RemoteAccessRequest.objects.filter(status='pending').order_by('-requested_at')
+
+    if request.method == 'POST':
+        request_id = request.POST.get('request_id')
+        action = request.POST.get('action')  # 'approve' ou 'reject'
+
+        try:
+            access_req = RemoteAccessRequest.objects.get(id=request_id, status='pending')
+            if action == 'approve':
+                access_req.status = 'approved'
+                access_req.reviewed_by = request.user
+                access_req.reviewed_at = timezone.now()
+                access_req.save()
+
+                # Ajouter l'IP à la liste des IP autorisées pour cet utilisateur (ou plage)
+                AllowedIPRange.objects.get_or_create(
+                    user=access_req.user,
+                    ip_range=access_req.ip_address,  # on autorise cette IP précise
+                    defaults={'is_active': True, 'description': f"Approuvé par {request.user.email} le {timezone.now()}"}
+                )
+
+                messages.success(request, f"✅ Accès approuvé pour {access_req.user.email} depuis {access_req.ip_address}.")
+            elif action == 'reject':
+                access_req.status = 'rejected'
+                access_req.reviewed_by = request.user
+                access_req.reviewed_at = timezone.now()
+                access_req.save()
+                messages.warning(request, f"❌ Accès rejeté pour {access_req.user.email} depuis {access_req.ip_address}.")
+        except RemoteAccessRequest.DoesNotExist:
+            messages.error(request, "Demande introuvable ou déjà traitée.")
+
+        return redirect('admin_approve_requests')
+
+    context = {
+        'pending_requests': pending_requests,
+    }
+    return render(request, 'admin_approve_requests.html', context)
 
 @login_required
 @never_cache
