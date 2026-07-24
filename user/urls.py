@@ -7,6 +7,7 @@ urlpatterns = [
     # ── Espace utilisateur ────────────────────────────────
     path('dashboard/', views.dashboard_view, name='dashboard'),
     path('files/', views.files_view, name='files'),
+    path('settings/', views.settings_view, name='settings'),
 
     # ── Endpoints avec SLUG  ───────────────────
     path('api/upload/', views.upload_document, name='api_upload'),

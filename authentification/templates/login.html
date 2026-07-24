@@ -1,244 +1,380 @@
 {% extends 'base/base.html' %}
 {% load static %}
 
-
-
-{% block content %}
-<div class="login-container">
-    <div class="login-card">
-        <div class="login-header">
-            <h1>SHARED</h1>
-            <div class="subtitle">ENTERPRISE</div>
-        </div>
-        
-        <div class="login-body">
-            {% if messages %}
-                {% for message in messages %}
-                    <div class="alert alert-{{ message.tags }}">
-                        {{ message }}
-                    </div>
-                {% endfor %}
-            {% endif %}
-            
-            {% if blocked %}
-                <div class="alert alert-danger">
-                    ⚠️ Trop de tentatives. Réessayez dans 15 minutes.
-                </div>
-            {% endif %}
-            
-            <form method="POST" action="{% url 'login' %}">
-                {% csrf_token %}
-                
-                <div class="form-group">
-                    <label>BUSINESS EMAIL</label>
-                    <div class="input-group">
-                        <i class="fas fa-envelope input-icon"></i>
-                        <input type="email" 
-                               name="email" 
-                               class="form-control" 
-                               value="{{ email|default:'' }}"
-                               placeholder="name@company.com"
-                               required 
-                               autofocus>
-                    </div>
-                </div>
-                
-                <div class="form-group">
-                    <label>PASSWORD</label>
-                    <div class="input-group">
-                        <i class="fas fa-lock input-icon"></i>
-                        <input type="password" 
-                               name="password" 
-                               class="form-control" 
-                               placeholder="••••••••"
-                               required>
-                    </div>
-                    <div class="forgot-password">
-                        <a href="{% url 'forgot_password' %}">Forgot password?</a>
-                    </div>
-                </div>
-                
-                <div class="checkbox-group">
-                    <input type="checkbox" name="remember" id="remember">
-                    <label for="remember">Remember this device for 30 days</label>
-                </div>
-                
-                <button type="submit" class="btn-login">
-                    → SECURE LOGIN
-                </button>
-            </form>
-            
-            <div class="divider">
-                <span>OR CONTINUE WITH</span>
-            </div>
-            
-            <div class="sso-buttons">
-                <button class="btn-sso" onclick="alert('Fonctionnalité SSO à venir')">
-                    <i class="fas fa-building"></i>
-                    SSO
-                </button>
-                <button class="btn-sso" onclick="alert('Fonctionnalité Mobile à venir')">
-                    <i class="fas fa-mobile-alt"></i>
-                    MOBILE
-                </button>
-            </div>
-            
-            <div class="enterprise-badge">
-                <small>
-                    Privacy Policy &nbsp;|&nbsp; 
-                    Terms of Service &nbsp;|&nbsp; 
-                    Security Audit
-                </small>
-                <br>
-                <small style="font-size: 10px;">
-                    © 2024 DocuSafe Enterprise. All Rights Reserved.
-                </small>
-            </div>
-        </div>
-    </div>
-</div>
-
+{% block extra_css %}
 <style>
-    .login-container {
+    /* ── Reset / Base ───────────────────────────────────────── */
+    * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+    }
+
+    body {
+        font-family: 'Inter', sans-serif;
         min-height: 100vh;
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 20px;
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-    }
-    
-    .login-card {
-        background: white;
-        border-radius: 20px;
-        box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-        overflow: hidden;
-        width: 100%;
-        max-width: 480px;
-    }
-    
-    .login-header {
-        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-        padding: 30px;
-        text-align: center;
-        color: white;
-    }
-    
-    .login-header h1 {
-        font-size: 28px;
+        background: #f8fafc;
         margin: 0;
-        font-weight: bold;
     }
-    
-    .login-header .subtitle {
-        font-size: 14px;
-        opacity: 0.8;
-        margin-top: 5px;
+
+    /* ── Container 2 colonnes (pleine largeur) ──────────────── */
+    .login-wrapper {
+        display: flex;
+        width: 100%;
+        min-height: 100vh;
+        background: white;
+        overflow: hidden;
     }
-    
-    .login-body {
-        padding: 40px;
+
+    /* ── Colonne GAUCHE (gradient) ───────────────────────────── */
+    .login-left {
+        flex: 1;
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+        padding: 60px 50px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        color: white;
+        position: relative;
+        overflow: hidden;
     }
-    
-    .form-group {
-        margin-bottom: 25px;
+
+    .login-left::before {
+        content: '';
+        position: absolute;
+        top: -50%;
+        right: -50%;
+        width: 100%;
+        height: 100%;
+        background: radial-gradient(circle, rgba(102, 126, 234, 0.15) 0%, transparent 70%);
+        pointer-events: none;
     }
-    
-    .form-group label {
-        display: block;
-        margin-bottom: 8px;
+
+    .login-left .brand {
+        position: relative;
+        z-index: 1;
+    }
+
+    .login-left .brand h1 {
+        font-size: 3.5rem;
+        font-weight: 800;
+        letter-spacing: -1px;
+        margin-bottom: 5px;
+        background: linear-gradient(135deg, #667eea 0%, #a78bfa 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        background-clip: text;
+    }
+
+    .login-left .brand .tagline {
+        font-size: 1.1rem;
+        opacity: 0.7;
+        font-weight: 400;
+        letter-spacing: 4px;
+        text-transform: uppercase;
+        margin-bottom: 30px;
+    }
+
+    .login-left .description {
+        position: relative;
+        z-index: 1;
+        margin-top: 20px;
+    }
+
+    .login-left .description h2 {
+        font-size: 1.8rem;
         font-weight: 600;
-        color: #333;
-        font-size: 14px;
+        margin-bottom: 15px;
+        color: #e2e8f0;
     }
-    
-    .input-group {
+
+    .login-left .description p {
+        font-size: 1rem;
+        line-height: 1.8;
+        opacity: 0.8;
+        max-width: 90%;
+        color: #cbd5e1;
+    }
+
+    /* ── Points de sécurité ──────────────────────────────────── */
+    .security-points {
+        margin-top: 35px;
+        position: relative;
+        z-index: 1;
+    }
+
+    .security-points .point {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 14px;
+        color: #e2e8f0;
+        font-size: 0.95rem;
+        opacity: 0.9;
+        transition: opacity 0.3s;
+    }
+
+    .security-points .point:hover {
+        opacity: 1;
+    }
+
+    .security-points .point i {
+        width: 28px;
+        height: 28px;
+        background: rgba(102, 126, 234, 0.3);
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.85rem;
+        color: #a78bfa;
+        flex-shrink: 0;
+    }
+
+    .security-points .point strong {
+        color: white;
+        font-weight: 600;
+    }
+
+    /* ── Colonne DROITE (formulaire) ────────────────────────── */
+    .login-right {
+        flex: 1;
+        padding: 50px 55px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        background: white;
+    }
+
+    .login-right .form-header {
+        margin-bottom: 35px;
+    }
+
+    .login-right .form-header h2 {
+        font-size: 1.8rem;
+        font-weight: 700;
+        color: #1e293b;
+        margin-bottom: 6px;
+    }
+
+    .login-right .form-header p {
+        color: #64748b;
+        font-size: 0.95rem;
+    }
+
+    /* ── Champs du formulaire ──────────────────────────────── */
+    .form-group {
+        margin-bottom: 22px;
         position: relative;
     }
-    
-    .input-group .input-icon {
+
+    .form-group label {
+        display: block;
+        margin-bottom: 6px;
+        font-weight: 600;
+        font-size: 0.8rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: #475569;
+    }
+
+    .input-wrapper {
+        position: relative;
+    }
+
+    /* ── Animation shake sur le conteneur (pas sur l'input) ── */
+    .input-wrapper.shake {
+        animation: shake 0.4s ease;
+    }
+
+    @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        20% { transform: translateX(-8px); }
+        40% { transform: translateX(8px); }
+        60% { transform: translateX(-5px); }
+        80% { transform: translateX(5px); }
+    }
+
+    .input-wrapper .input-icon {
         position: absolute;
-        left: 15px;
+        left: 14px;
         top: 50%;
         transform: translateY(-50%);
-        color: #999;
-        z-index: 10;
+        color: #94a3b8;
+        font-size: 1rem;
+        transition: color 0.3s;
+        z-index: 2;
+        pointer-events: none; /* important pour éviter que l'icône gêne le clic */
     }
-    
-    .form-control {
+
+    .input-wrapper .form-control {
         width: 100%;
-        padding: 12px 15px 12px 45px;
-        border: 2px solid #e0e0e0;
-        border-radius: 10px;
-        font-size: 14px;
-        transition: all 0.3s;
+        padding: 13px 16px 13px 46px;
+        border: 2px solid #e2e8f0;
+        border-radius: 12px;
+        font-size: 0.95rem;
+        transition: border-color 0.3s, background 0.3s, box-shadow 0.3s;
+        background: #f8fafc;
+        color: #1e293b;
+        font-family: 'Inter', sans-serif;
     }
-    
-    .form-control:focus {
+
+    .input-wrapper .form-control:focus {
         border-color: #667eea;
+        background: white;
         outline: none;
-        box-shadow: 0 0 0 3px rgba(102,126,234,0.1);
+        box-shadow: 0 0 0 4px rgba(102, 126, 234, 0.12);
     }
-    
-    .forgot-password {
+
+    /* ── ÉTAT ERREUR ──────────────────────────────────────────── */
+    .input-wrapper .form-control.error {
+        border-color: #ef4444;
+        background: #fef2f2;
+        box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.12);
+    }
+
+    .input-wrapper .form-control.error + .input-icon {
+        color: #ef4444;
+    }
+
+    .input-wrapper .error-message {
+        display: none;
+        color: #ef4444;
+        font-size: 0.8rem;
+        margin-top: 6px;
+        font-weight: 500;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .input-wrapper .error-message.show {
+        display: flex;
+    }
+
+    .input-wrapper .error-message i {
+        font-size: 0.9rem;
+    }
+
+    /* ── Forgot password ────────────────────────────────────── */
+    .forgot-link {
         text-align: right;
-        margin-top: 8px;
+        margin-top: 6px;
     }
-    
-    .forgot-password a {
+
+    .forgot-link a {
         color: #667eea;
         text-decoration: none;
-        font-size: 13px;
+        font-size: 0.85rem;
+        font-weight: 500;
+        transition: color 0.2s;
     }
-    
-    .forgot-password a:hover {
+
+    .forgot-link a:hover {
+        color: #4f46e5;
         text-decoration: underline;
     }
-    
+
+    /* ── Checkbox ───────────────────────────────────────────── */
     .checkbox-group {
         display: flex;
         align-items: center;
         gap: 10px;
-        margin-bottom: 25px;
+        margin: 8px 0 25px;
     }
-    
-    .checkbox-group input {
+
+    .checkbox-group input[type="checkbox"] {
         width: 18px;
         height: 18px;
+        accent-color: #667eea;
         cursor: pointer;
+        flex-shrink: 0;
     }
-    
+
     .checkbox-group label {
-        margin: 0;
+        font-size: 0.9rem;
+        color: #475569;
         cursor: pointer;
-        font-size: 14px;
-        color: #666;
+        user-select: none;
     }
-    
+
+    /* ── Bouton connexion ────────────────────────────────────── */
     .btn-login {
         width: 100%;
-        padding: 14px;
+        padding: 15px;
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
         border: none;
-        border-radius: 10px;
+        border-radius: 12px;
         color: white;
-        font-size: 16px;
-        font-weight: bold;
+        font-size: 1rem;
+        font-weight: 700;
         cursor: pointer;
-        transition: transform 0.2s, box-shadow 0.2s;
+        transition: all 0.3s ease;
+        font-family: 'Inter', sans-serif;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
     }
-    
+
     .btn-login:hover {
         transform: translateY(-2px);
-        box-shadow: 0 5px 15px rgba(102,126,234,0.4);
+        box-shadow: 0 8px 25px rgba(102, 126, 234, 0.4);
     }
-    
+
+    .btn-login:active {
+        transform: scale(0.98);
+    }
+
+    /* ── Messages d'erreur globaux ────────────────────────── */
+    .global-error {
+        background: #fef2f2;
+        border: 1px solid #fca5a5;
+        border-radius: 12px;
+        padding: 12px 16px;
+        margin-bottom: 20px;
+        color: #991b1b;
+        font-size: 0.9rem;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        animation: shake 0.4s ease;
+    }
+
+    .global-error i {
+        font-size: 1.2rem;
+        color: #ef4444;
+    }
+
+    .global-success {
+        background: #f0fdf4;
+        border: 1px solid #86efac;
+        border-radius: 12px;
+        padding: 12px 16px;
+        margin-bottom: 20px;
+        color: #166534;
+        font-size: 0.9rem;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .global-success i {
+        font-size: 1.2rem;
+        color: #22c55e;
+    }
+
+    /* ── Divider ────────────────────────────────────────────── */
     .divider {
         text-align: center;
-        margin: 30px 0;
+        margin: 28px 0 18px;
         position: relative;
     }
-    
+
     .divider::before {
         content: '';
         position: absolute;
@@ -246,27 +382,31 @@
         top: 50%;
         width: 100%;
         height: 1px;
-        background: #e0e0e0;
+        background: #e2e8f0;
     }
-    
+
     .divider span {
         background: white;
-        padding: 0 15px;
+        padding: 0 16px;
         position: relative;
-        color: #999;
-        font-size: 13px;
+        color: #94a3b8;
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        font-weight: 600;
     }
-    
+
+    /* ── SSO buttons ────────────────────────────────────────── */
     .sso-buttons {
         display: flex;
-        gap: 15px;
-        margin-bottom: 30px;
+        gap: 12px;
+        margin: 15px 0 10px;
     }
-    
+
     .btn-sso {
         flex: 1;
         padding: 12px;
-        border: 2px solid #e0e0e0;
+        border: 2px solid #e2e8f0;
         border-radius: 10px;
         background: white;
         cursor: pointer;
@@ -274,60 +414,409 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 10px;
+        gap: 8px;
         font-weight: 600;
+        font-size: 0.85rem;
+        color: #475569;
+        font-family: 'Inter', sans-serif;
     }
-    
+
     .btn-sso:hover {
         border-color: #667eea;
-        background: #f8f9ff;
+        background: #f8faff;
+        color: #1e293b;
     }
-    
+
     .btn-sso i {
-        font-size: 20px;
+        font-size: 1.1rem;
     }
-    
-    .enterprise-badge {
+
+    /* ── Footer ────────────────────────────────────────────── */
+    .login-footer {
         text-align: center;
-        margin-top: 20px;
-        padding-top: 20px;
-        border-top: 1px solid #e0e0e0;
+        margin-top: 25px;
+        padding-top: 18px;
+        border-top: 1px solid #f1f5f9;
     }
-    
-    .enterprise-badge small {
-        color: #999;
-        font-size: 11px;
+
+    .login-footer small {
+        color: #94a3b8;
+        font-size: 0.7rem;
         text-transform: uppercase;
-        letter-spacing: 1px;
+        letter-spacing: 0.5px;
     }
-    
-    .alert {
-        padding: 12px;
-        border-radius: 10px;
-        margin-bottom: 20px;
-        font-size: 14px;
+
+    .login-footer small a {
+        color: #667eea;
+        text-decoration: none;
     }
-    
-    .alert-danger {
-        background: #fee;
-        color: #c33;
-        border: 1px solid #fcc;
+
+    .login-footer small a:hover {
+        text-decoration: underline;
     }
-    
-    .alert-success {
-        background: #efe;
-        color: #3c3;
-        border: 1px solid #cfc;
-    }
-    
-    @media (max-width: 768px) {
-        .login-body {
-            padding: 25px;
+
+    /* ── Responsive ──────────────────────────────────────────── */
+    @media (max-width: 992px) {
+        .login-wrapper {
+            flex-direction: column;
+            min-height: 100vh;
         }
-        
+
+        .login-left {
+            padding: 40px 30px;
+            min-height: 280px;
+        }
+
+        .login-left .brand h1 {
+            font-size: 2.8rem;
+        }
+
+        .login-left .description h2 {
+            font-size: 1.4rem;
+        }
+
+        .login-left .description p {
+            max-width: 100%;
+        }
+
+        .login-right {
+            padding: 35px 30px;
+        }
+
+        .security-points .point {
+            font-size: 0.85rem;
+        }
+    }
+
+    @media (max-width: 480px) {
+        .login-left {
+            padding: 25px 20px;
+            min-height: 200px;
+        }
+
+        .login-left .brand h1 {
+            font-size: 2rem;
+        }
+
+        .login-left .brand .tagline {
+            font-size: 0.8rem;
+        }
+
+        .login-left .description p {
+            font-size: 0.85rem;
+        }
+
+        .login-right {
+            padding: 25px 18px;
+        }
+
+        .login-right .form-header h2 {
+            font-size: 1.4rem;
+        }
+
+        .security-points .point {
+            font-size: 0.75rem;
+            gap: 10px;
+        }
+
+        .security-points .point i {
+            width: 22px;
+            height: 22px;
+            font-size: 0.7rem;
+        }
+
         .sso-buttons {
             flex-direction: column;
         }
+
+        .btn-login {
+            font-size: 0.9rem;
+            padding: 13px;
+        }
     }
 </style>
+{% endblock %}
+
+{% block content %}
+<div class="login-wrapper">
+    <!-- ====== COLONNE GAUCHE : Brand + Description + Sécurité ====== -->
+    <div class="login-left">
+        <div class="brand">
+            <h1>SHARED</h1>
+            <div class="tagline">Enterprise Document Vault</div>
+        </div>
+
+        <div class="description">
+            <h2>Partage de documents sécurisé</h2>
+            <p>
+                Plateforme de sauvegarde et de partage de documents 
+                avec chiffrement AES-256-GCM et contrôle d'accès granulaire.
+            </p>
+        </div>
+
+        <div class="security-points">
+            <div class="point">
+                <i class="fas fa-shield-alt"></i>
+                <span><strong>Chiffrement AES-256-GCM</strong> — Données au repos et en transit</span>
+            </div>
+            <div class="point">
+                <i class="fas fa-user-lock"></i>
+                <span><strong>Zero Trust RBAC</strong> — Accès granulaire par politique</span>
+            </div>
+            <div class="point">
+                <i class="fas fa-history"></i>
+                <span><strong>Journal d'audit</strong> — Traçabilité complète des actions</span>
+            </div>
+            <div class="point">
+                <i class="fas fa-shield-virus"></i>
+                <span><strong>Protection brute-force</strong> — 5 tentatives, blocage 15 min</span>
+            </div>
+            <div class="point">
+                <i class="fas fa-fingerprint"></i>
+                <span><strong>MFA prêt</strong> — Authentification à deux facteurs (TOTP)</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- ====== COLONNE DROITE : Formulaire de connexion ====== -->
+    <div class="login-right">
+        <div class="form-header">
+            <h2>Connexion</h2>
+            <p>Connectez-vous à votre espace sécurisé</p>
+        </div>
+
+        <!-- ─── Messages Django ────────────────────────────────── -->
+        {% if messages %}
+            {% for message in messages %}
+                {% if message.tags == 'error' %}
+                    <div class="global-error">
+                        <i class="fas fa-exclamation-circle"></i>
+                        {{ message }}
+                    </div>
+                {% elif message.tags == 'success' %}
+                    <div class="global-success">
+                        <i class="fas fa-check-circle"></i>
+                        {{ message }}
+                    </div>
+                {% else %}
+                    <div class="global-error">
+                        <i class="fas fa-info-circle"></i>
+                        {{ message }}
+                    </div>
+                {% endif %}
+            {% endfor %}
+        {% endif %}
+
+        <!-- ─── Blocage brute-force ─────────────────────────────── -->
+        {% if blocked %}
+            <div class="global-error">
+                <i class="fas fa-lock"></i>
+                ⚠️ Trop de tentatives. Réessayez dans 15 minutes.
+            </div>
+        {% endif %}
+
+        <!-- ─── Formulaire ───────────────────────────────────────── -->
+        <form method="POST" action="{% url 'login' %}" id="loginForm" novalidate>
+            {% csrf_token %}
+
+            <!-- Email -->
+            <div class="form-group">
+                <label for="emailInput">Email professionnel</label>
+                <div class="input-wrapper" id="emailWrapper">
+                    <i class="fas fa-envelope input-icon"></i>
+                    <input type="email"
+                           name="email"
+                           id="emailInput"
+                           class="form-control"
+                           value="{{ email|default:'' }}"
+                           placeholder="nom@entreprise.com"
+                           required
+                           autofocus>
+                    <div class="error-message" id="emailError">
+                        <i class="fas fa-exclamation-circle"></i>
+                        <span>Email invalide</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Mot de passe -->
+            <div class="form-group">
+                <label for="passwordInput">Mot de passe</label>
+                <div class="input-wrapper" id="passwordWrapper">
+                    <i class="fas fa-lock input-icon"></i>
+                    <input type="password"
+                           name="password"
+                           id="passwordInput"
+                           class="form-control"
+                           placeholder="••••••••"
+                           required>
+                    <div class="error-message" id="passwordError">
+                        <i class="fas fa-exclamation-circle"></i>
+                        <span>Mot de passe requis</span>
+                    </div>
+                </div>
+                <div class="forgot-link">
+                    <a href="{% url 'forgot_password' %}">Mot de passe oublié ?</a>
+                </div>
+            </div>
+
+            <!-- Se souvenir -->
+            <div class="checkbox-group">
+                <input type="checkbox" name="remember" id="remember">
+                <label for="remember">Se souvenir de moi pendant 30 jours</label>
+            </div>
+
+            <!-- Bouton -->
+            <button type="submit" class="btn-login">
+                <i class="fas fa-arrow-right"></i> Se connecter
+            </button>
+        </form>
+
+        <!-- ─── Divider ───────────────────────────────────────────── -->
+        <div class="divider">
+            <span>Ou continuer avec</span>
+        </div>
+
+        <!-- ─── SSO ───────────────────────────────────────────────── -->
+        <div class="sso-buttons">
+            <button class="btn-sso" onclick="alert('Fonctionnalité SSO à venir')">
+                <i class="fas fa-building"></i> SSO
+            </button>
+            <button class="btn-sso" onclick="alert('Fonctionnalité Mobile à venir')">
+                <i class="fas fa-mobile-alt"></i> Mobile
+            </button>
+        </div>
+
+        <!-- ─── Footer ────────────────────────────────────────────── -->
+        <div class="login-footer">
+            <small>
+                <a href="#">Politique de confidentialité</a> &nbsp;|&nbsp;
+                <a href="#">Conditions d'utilisation</a> &nbsp;|&nbsp;
+                <a href="#">Audit de sécurité</a>
+                <br>
+                © 2025 SecuriShare Enterprise. Tous droits réservés.
+            </small>
+        </div>
+    </div>
+</div>
+
+<!-- ─── JavaScript pour les erreurs dynamiques ────────────── -->
+{% block extra_js %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const form = document.getElementById('loginForm');
+    const emailInput = document.getElementById('emailInput');
+    const passwordInput = document.getElementById('passwordInput');
+    const emailWrapper = document.getElementById('emailWrapper');
+    const passwordWrapper = document.getElementById('passwordWrapper');
+    const emailError = document.getElementById('emailError');
+    const passwordError = document.getElementById('passwordError');
+
+    // ── Fonction pour afficher une erreur sur un champ ──
+    function setFieldError(input, wrapper, errorEl, message) {
+        input.classList.add('error');
+        wrapper.classList.add('shake');
+        errorEl.querySelector('span').textContent = message;
+        errorEl.classList.add('show');
+        // Retirer la classe shake après l'animation pour permettre de nouvelles secousses
+        setTimeout(() => wrapper.classList.remove('shake'), 500);
+    }
+
+    function clearFieldError(input, wrapper, errorEl) {
+        input.classList.remove('error');
+        wrapper.classList.remove('shake');
+        errorEl.classList.remove('show');
+    }
+
+    // ── Validation en temps réel ──────────────────────────
+    emailInput.addEventListener('blur', function() {
+        const val = this.value.trim();
+        if (val && !val.includes('@')) {
+            setFieldError(this, emailWrapper, emailError, 'Email invalide (doit contenir @)');
+        } else if (!val) {
+            setFieldError(this, emailWrapper, emailError, 'L\'email est requis');
+        } else {
+            clearFieldError(this, emailWrapper, emailError);
+        }
+    });
+
+    emailInput.addEventListener('input', function() {
+        if (this.classList.contains('error')) {
+            const val = this.value.trim();
+            if (val && val.includes('@')) {
+                clearFieldError(this, emailWrapper, emailError);
+            }
+        }
+    });
+
+    passwordInput.addEventListener('blur', function() {
+        if (!this.value.trim()) {
+            setFieldError(this, passwordWrapper, passwordError, 'Le mot de passe est requis');
+        } else {
+            clearFieldError(this, passwordWrapper, passwordError);
+        }
+    });
+
+    passwordInput.addEventListener('input', function() {
+        if (this.classList.contains('error') && this.value.trim()) {
+            clearFieldError(this, passwordWrapper, passwordError);
+        }
+    });
+
+    // ── Validation avant soumission ──────────────────────
+    form.addEventListener('submit', function(e) {
+        let hasError = false;
+
+        // Email
+        const email = emailInput.value.trim();
+        if (!email) {
+            setFieldError(emailInput, emailWrapper, emailError, 'L\'email est requis');
+            hasError = true;
+        } else if (!email.includes('@')) {
+            setFieldError(emailInput, emailWrapper, emailError, 'Email invalide (doit contenir @)');
+            hasError = true;
+        } else {
+            clearFieldError(emailInput, emailWrapper, emailError);
+        }
+
+        // Mot de passe
+        if (!passwordInput.value.trim()) {
+            setFieldError(passwordInput, passwordWrapper, passwordError, 'Le mot de passe est requis');
+            hasError = true;
+        } else {
+            clearFieldError(passwordInput, passwordWrapper, passwordError);
+        }
+
+        if (hasError) {
+            e.preventDefault();
+            const firstError = document.querySelector('.form-control.error');
+            if (firstError) firstError.focus();
+        }
+    });
+
+    // ── Gestion des erreurs Django (messages) ─────────────
+    const globalError = document.querySelector('.global-error');
+    if (globalError) {
+        const msg = globalError.textContent.toLowerCase();
+        if (msg.includes('email') || msg.includes('identifiant')) {
+            setFieldError(emailInput, emailWrapper, emailError, 'Email ou mot de passe incorrect');
+        }
+        if (msg.includes('mot de passe') || msg.includes('password')) {
+            setFieldError(passwordInput, passwordWrapper, passwordError, 'Email ou mot de passe incorrect');
+        }
+        // Si le message parle de blocage, on ne marque pas les champs
+        if (msg.includes('bloqué') || msg.includes('tentatives')) {
+            // On laisse le message global
+        }
+    }
+
+    // ── Si l'email est valide mais qu'il y a une erreur globale ──
+    if (emailInput.value.trim() && document.querySelector('.global-error')) {
+        if (emailInput.value.trim().includes('@')) {
+            clearFieldError(emailInput, emailWrapper, emailError);
+        }
+    }
+});
+</script>
+{% endblock %}
 {% endblock %}

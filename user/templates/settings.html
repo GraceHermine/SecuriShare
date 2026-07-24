@@ -1,0 +1,252 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Paramètres - DocuSafe{% endblock %}
+
+{% block extra_css %}
+<style>
+    .settings-card {
+        background: white;
+        border-radius: 20px;
+        padding: 30px;
+        box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+        margin-bottom: 25px;
+    }
+
+    .settings-card h5 {
+        font-weight: 600;
+        margin-bottom: 20px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 1.1rem;
+        border-bottom: 2px solid #e2e8f0;
+        padding-bottom: 15px;
+    }
+
+    .settings-card h5 i {
+        color: #4f46e5;
+    }
+
+    .info-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 12px 0;
+        border-bottom: 1px solid #f1f5f9;
+    }
+
+    .info-row:last-child {
+        border-bottom: none;
+    }
+
+    .info-label {
+        color: #64748b;
+        font-size: 0.9rem;
+        font-weight: 500;
+    }
+
+    .info-value {
+        color: #1e293b;
+        font-weight: 500;
+    }
+
+    .badge-2fa {
+        background: #d1fae5;
+        color: #065f46;
+        padding: 4px 14px;
+        border-radius: 20px;
+        font-weight: 600;
+        font-size: 0.8rem;
+    }
+
+    .badge-2fa.inactive {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+
+    .btn-2fa {
+        padding: 10px 24px;
+        border: none;
+        border-radius: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.3s;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .btn-2fa.activate {
+        background: linear-gradient(135deg, #4f46e5, #7c3aed);
+        color: white;
+    }
+
+    .btn-2fa.activate:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 15px rgba(79, 70, 229, 0.4);
+    }
+
+    .btn-2fa.deactivate {
+        background: #ef4444;
+        color: white;
+    }
+
+    .btn-2fa.deactivate:hover {
+        background: #dc2626;
+        transform: translateY(-2px);
+    }
+
+    .disabl-form {
+        display: inline;
+    }
+
+    .disabl-form input {
+        display: inline;
+        width: auto;
+        padding: 8px 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        font-size: 0.9rem;
+        margin-right: 10px;
+    }
+
+    .disabl-form input:focus {
+        outline: none;
+        border-color: #4f46e5;
+    }
+
+    .twofa-section {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 15px;
+    }
+
+    .twofa-status {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    @media (max-width: 768px) {
+        .twofa-section {
+            flex-direction: column;
+            align-items: stretch;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="row">
+    <div class="col-12">
+        <h2 style="color: white; font-weight: 700; margin-bottom: 25px;">
+            <i class="fas fa-cog me-2"></i> Paramètres
+        </h2>
+    </div>
+</div>
+
+<!-- Informations personnelles -->
+<div class="settings-card">
+    <h5><i class="fas fa-user"></i> Informations personnelles</h5>
+    <div class="info-row">
+        <span class="info-label">Nom complet</span>
+        <span class="info-value">{{ user.full_name }}</span>
+    </div>
+    <div class="info-row">
+        <span class="info-label">Email</span>
+        <span class="info-value">{{ user.email }}</span>
+    </div>
+    <div class="info-row">
+        <span class="info-label">Rôle</span>
+        <span class="info-value">
+            {% if user.role == "admin" or user.is_admin_user %}
+                <span class="badge bg-primary">Administrateur</span>
+            {% else %}
+                <span class="badge bg-secondary">Utilisateur</span>
+            {% endif %}
+        </span>
+    </div>
+    <div class="info-row">
+        <span class="info-label">Statut du compte</span>
+        <span class="info-value">
+            {% if user.statut %}
+                <span class="badge bg-success">Actif</span>
+            {% else %}
+                <span class="badge bg-danger">Désactivé</span>
+            {% endif %}
+        </span>
+    </div>
+    {% if user.numero %}
+    <div class="info-row">
+        <span class="info-label">Téléphone</span>
+        <span class="info-value">{{ user.numero }}</span>
+    </div>
+    {% endif %}
+    {% if user.adresse %}
+    <div class="info-row">
+        <span class="info-label">Adresse</span>
+        <span class="info-value">{{ user.adresse }}</span>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Sécurité - Double Authentification -->
+<div class="settings-card">
+    <h5><i class="fas fa-shield-alt"></i> Sécurité</h5>
+    <div class="twofa-section">
+        <div class="twofa-status">
+            <span style="font-weight: 600; font-size: 1rem;">Authentification à deux facteurs (2FA)</span>
+            <span class="badge-2fa {% if mfa_enabled %}active{% else %}inactive{% endif %}">
+                {% if mfa_enabled %}
+                    <i class="fas fa-check-circle"></i> Activée
+                {% else %}
+                    <i class="fas fa-times-circle"></i> Désactivée
+                {% endif %}
+            </span>
+        </div>
+        <div>
+            {% if mfa_enabled %}
+                <!-- Bouton pour désactiver (avec confirmation du mot de passe) -->
+                <form method="POST" action="{% url 'disable_2fa' %}" class="disabl-form" id="disable2faForm">
+                    {% csrf_token %}
+                    <input type="password" name="password" placeholder="Mot de passe" required>
+                    <button type="submit" class="btn-2fa deactivate" onclick="return confirm('Êtes-vous sûr de vouloir désactiver la double authentification ?')">
+                        <i class="fas fa-unlock"></i> Désactiver
+                    </button>
+                </form>
+            {% else %}
+                <!-- Bouton pour activer (redirection vers setup) -->
+                <a href="{% url 'setup_2fa' %}" class="btn-2fa activate">
+                    <i class="fas fa-lock"></i> Activer la 2FA
+                </a>
+                <small class="d-block mt-2 text-muted" style="font-size: 0.8rem;">
+                    Utilisez Google Authenticator ou une application compatible.
+                </small>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- Autres options (ex: changer mot de passe) -->
+<div class="settings-card">
+    <h5><i class="fas fa-key"></i> Sécurité du compte</h5>
+    <p style="color: #64748b; font-size: 0.9rem;">
+        Pour changer votre mot de passe, veuillez utiliser le lien de réinitialisation.
+    </p>
+    <a href="{% url 'forgot_password' %}" class="btn btn-outline-secondary">
+        <i class="fas fa-redo-alt"></i> Réinitialiser le mot de passe
+    </a>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // Optionnel : pour confirmer la désactivation
+    document.getElementById('disable2faForm')?.addEventListener('submit', function(e) {
+        // La confirmation est déjà dans onclick du bouton, mais on peut ajouter une vérification supplémentaire
+    });
+</script>
+{% endblock %}

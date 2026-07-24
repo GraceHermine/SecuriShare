@@ -3,9 +3,11 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import os
+from django.db import transaction
+from django.core.files.base import ContentFile
 from django.contrib import messages
 from django.shortcuts import get_object_or_404
-from django.http import JsonResponse
+from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.cache import never_cache
@@ -18,13 +20,33 @@ from django.utils import timezone
 from django.core.paginator import Paginator
 from django.http import HttpResponse
 from Cryptodome.Cipher import AES
+from cryptography.fernet import Fernet
 from django.contrib.auth.models import Group
 from django.shortcuts import get_object_or_404
-from authentification.models import LoginAttempt, User
+from .crypto_utils import encrypt_file_content
+from .permissions import user_can_access_document
 from authentification.views import get_client_ip
-from .models import ActivityLog, Department, Document, DocumentPermission, DocumentShare, DocumentVersion, Notification, UserDepartment
+from .models import ActivityLog, Document, DocumentAccessPolicy, DocumentCryptoMeta, DocumentVersion, Notification
+from authentification.models import UserDepartment, Department, User, LoginAttempt
 
 # Create your views here.
+
+# CHiffrement et déchifrement AES-256-GCM pour les fichiers uploadés et téléchargés
+
+def access_via_token(request, token):
+    # Récupère la politique active via le token
+    policy = get_object_or_404(
+        DocumentAccessPolicy, 
+        share_token=token, 
+        is_active=True,
+        can_view=True
+    )
+    
+    # Vérifie l'expiration
+    if policy.is_expired():
+        return HttpResponseForbidden("Ce lien a expiré.")
+    
+    document = policy.document
 
 # ════════════════════════════════════════════════════════
 # VUE 1 — DASHBOARD (protégé)
@@ -70,10 +92,6 @@ def upload_document(request):
         if not file:
             return JsonResponse({'error': 'Aucun fichier fourni'}, status=400)
         
-        # Récupérer les métadonnées
-        title = request.POST.get('title', file.name)
-        description = request.POST.get('description', '')
-        category = request.POST.get('category', 'other')
         
         # ✅ Validation du type de fichier
         allowed_types = ['.pdf', '.docx', '.zip', '.xlsx', '.png', '.jpg', '.jpeg', '.txt', '.md', '.pptx']
@@ -85,16 +103,34 @@ def upload_document(request):
         if file.size > 100 * 1024 * 1024:
             return JsonResponse({'error': 'Fichier trop volumineux (max 100 MB)'}, status=400)
         
-        # ✅ Création du document dans la base de données
+        # 1. Lire le contenu en mémoire
+        file_content = file.read()
+        
+        # 2. Chiffrer le contenu
+        crypto_data = encrypt_file_content(file_content)
+        
+        # 3. Créer le document avec le fichier CHIFFRÉ
+        encrypted_file = ContentFile(crypto_data['encrypted_blob'], name=file.name)
+        
         document = Document.objects.create(
             owner=request.user,
-            title=title,
-            description=description,
-            file=file,  # ← Django sauvegarde automatiquement le fichier
-            file_size=file.size,
-            file_type=file.content_type or 'application/octet-stream',
-            status=Document.Status.ENCRYPTED,
-            category=category
+            title=request.POST.get('title', file.name),
+            description=request.POST.get('description', ''),
+            file=encrypted_file,  # ← Stocke le blob chiffré !
+            file_size=file.size,   # Taille originale pour les stats
+            file_type=file.content_type,
+            file_hash=crypto_data['file_hash'],  # ← Le nouveau champ
+            category=request.POST.get('category', 'other'),
+            status=Document.Status.ENCRYPTED
+        )
+        
+        # 4. Créer les métadonnées de chiffrement (obligatoire)
+        DocumentCryptoMeta.objects.create(
+            document=document,
+            wrapped_dek=crypto_data['wrapped_dek'],
+            iv=crypto_data['iv'],
+            auth_tag=crypto_data['tag'],
+            master_key_id=settings.MASTER_KEY_ID  # Ajoutez 'v1' dans settings
         )
         
         # ✅ Journalisation
@@ -131,33 +167,35 @@ def upload_document(request):
 @login_required
 @never_cache
 def files_view(request):
-    """Page d'affichage des fichiers de l'utilisateur avec filtrage multi-permissions"""
+    """Page d'affichage des fichiers de l'utilisateur avec filtrage via DocumentAccessPolicy"""
     user = request.user
-    
-    from django.db.models import Q
     
     # Récupérer les départements de l'utilisateur
     user_departments = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
     
-    # Construction de la requête de filtrage
-    query = Q(owner=user)  # Documents possédés
+    # Construction de la requête de filtrage (ZERO TRUST)
+    # L'utilisateur a accès aux documents si :
+    # 1. Il en est le propriétaire
+    # 2. Il existe une politique active avec :
+    #    - is_global = True
+    #    - target_user = user
+    #    - target_department dans ses départements
+    query = Q(owner=user)
     
-    # Documents avec diffusion GLOBALE (contient 'global' dans permission_types)
-    query |= Q(permissions__permission_types__icontains='global')
+    # Politiques globales
+    query |= Q(access_policies__is_global=True, access_policies__is_active=True)
     
-    # Documents avec diffusion par DÉPARTEMENT
+    # Politiques ciblant l'utilisateur directement
+    query |= Q(access_policies__target_user=user, access_policies__is_active=True)
+    
+    # Politiques ciblant un département de l'utilisateur
     if user_departments:
         query |= Q(
-            permissions__permission_types__icontains='department',
-            permissions__departments__id__in=user_departments
+            access_policies__target_department__in=user_departments,
+            access_policies__is_active=True
         )
     
-    # Documents avec diffusion SPÉCIFIQUE
-    query |= Q(
-        permissions__permission_types__icontains='specific',
-        permissions__users=user
-    )
-    
+    # Filtrer les documents distincts (une politique peut donner plusieurs fois le même document)
     all_documents = Document.objects.filter(query).distinct().order_by('-created_at')
     
     # Récupérer les tentatives de connexion et logs
@@ -192,92 +230,115 @@ def files_view(request):
 
 @login_required
 def download_document(request, slug):
-    """Téléchargement d'un document avec déchiffrement réel AES-256"""
+    """
+    Téléchargement d'un document avec déchiffrement réel AES-256-GCM.
+    Vérifie les accès via DocumentAccessPolicy et vérifie l'intégrité du fichier via SHA-256.
+    """
     document = get_object_or_404(Document, slug=slug)
-    
-    # Vérifier les permissions d'accès
     user = request.user
-    has_access = False
-    
-    # Propriétaire
-    if document.owner == user:
-        has_access = True
-    else:
-        # Vérifier les permissions du document
-        permissions = DocumentPermission.objects.filter(document=document).first()
-        if permissions:
-            if 'global' in permissions.permission_types:
-                has_access = True
-            elif 'department' in permissions.permission_types:
-                user_departments = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
-                if permissions.departments.filter(id__in=user_departments).exists():
-                    has_access = True
-                if permissions.departments.filter(head=user).exists():
-                    has_access = True
-            elif 'specific' in permissions.permission_types and permissions.users.filter(id=user.id).exists():
-                has_access = True
-    
-    if not has_access:
+
+    # 1. Vérification des droits d'accès (Zero Trust)
+    if not user_can_access_document(user, document):
         messages.error(request, "Vous n'avez pas accès à ce document.")
         return redirect('files')
-    
-    # Récupérer la clé de chiffrement
-    from .models import DocumentEncryptionKey
-    
+
+    # 2. Tentative de déchiffrement
     try:
-        enc_key = DocumentEncryptionKey.objects.get(document=document)
-        
-        # Lire le fichier chiffré
-        encrypted_data = document.file.read()
-        
-        # Extraire l'IV (12 premiers octets pour AES-GCM)
-        iv = encrypted_data[:12]
-        ciphertext = encrypted_data[12:]
-        
-        
-        
-        # Déchiffrement avec pycryptodome
-        key_data = json.loads(enc_key.encryption_key)
-        key_bytes = bytes(key_data['k'], 'utf-8') if isinstance(key_data['k'], str) else bytes(key_data['k'])
-        
-        # Pour un vrai déchiffrement AES-256-GCM
-        cipher = AES.new(key_bytes, AES.MODE_GCM, nonce=iv)
-        decrypted_data = cipher.decrypt(ciphertext)
-        
-        # Journalisation
-        ActivityLog.objects.create(
-            user=request.user,
-            action=ActivityLog.Action.DOWNLOAD,
-            description=f"Téléchargement du document déchiffré: {document.title}",
-            document=document,
-            ip_address=get_client_ip(request)
-        )
-        
-        # Retourner le fichier déchiffré
-        response = HttpResponse(decrypted_data, content_type='application/octet-stream')
-        response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        response['X-Decrypted'] = 'AES-256-GCM'
-        return response
-        
-    except DocumentEncryptionKey.DoesNotExist:
-        # Fichier non chiffré (ancien format)
+        crypto_meta = document.crypto_meta  # OneToOne avec DocumentCryptoMeta
+    except DocumentCryptoMeta.DoesNotExist:
+        # Si le document n'a pas de métadonnées de chiffrement (ancien format ou fichier non chiffré)
+        # On le sert en clair (mais avec un avertissement)
+        messages.warning(request, "Ce document n'est pas chiffré. Veuillez contacter l'administrateur.")
         response = FileResponse(document.file.open(), content_type=document.file_type or 'application/octet-stream')
         response['Content-Disposition'] = f'attachment; filename="{document.title}"'
         
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.DOWNLOAD,
-            description=f"Téléchargement du document: {document.title}",
+            description=f"Téléchargement d'un document non chiffré: {document.title}",
             document=document,
             ip_address=get_client_ip(request)
         )
         return response
-        
+
+    # 3. Lire le fichier chiffré depuis le disque
+    try:
+        encrypted_blob = document.file.read()
     except Exception as e:
-        # En cas d'erreur de déchiffrement, retourner le fichier tel quel
-        response = FileResponse(document.file.open(), content_type='application/octet-stream')
-        response['Content-Disposition'] = f'attachment; filename="{document.title}"'
-        return response
+        messages.error(request, f"Erreur lors de la lecture du fichier : {str(e)}")
+        return redirect('files')
+
+    # 4. Déchiffrer avec vérification du tag (utiliser la fonction utilitaire)
+    try:
+        # Récupération de la Master Key depuis settings
+        fernet = Fernet(settings.MASTER_KEY.encode())
+        
+        # Extraire les composants
+        wrapped_dek = crypto_meta.wrapped_dek
+        iv_hex = crypto_meta.iv
+        tag_hex = crypto_meta.auth_tag
+        
+        # Déchiffrer la DEK (Data Encryption Key)
+        dek = fernet.decrypt(wrapped_dek.encode())
+        
+        # Récupérer IV et Tag
+        iv = bytes.fromhex(iv_hex)
+        tag = bytes.fromhex(tag_hex)
+        
+        # Le blob contient IV + Ciphertext + Tag. On extrait le ciphertext (entre IV et Tag)
+        # Si vous stockez uniquement le ciphertext pur, ajustez cette partie.
+        # Ici on suppose que le fichier contient IV + Ciphertext + Tag (comme produit par encrypt_file_content)
+        ciphertext = encrypted_blob[12:-16]  # On retire l'IV (12) et le Tag (16)
+        
+        # Déchiffrer avec vérification du tag
+        cipher = AES.new(dek, AES.MODE_GCM, nonce=iv)
+        decrypted_data = cipher.decrypt_and_verify(ciphertext, tag)
+        
+    except ValueError as e:
+        # Tag invalide => fichier corrompu ou altéré
+        messages.error(request, "Le fichier est corrompu ou a été modifié. Téléchargement bloqué pour sécurité.")
+        ActivityLog.objects.create(
+            user=request.user,
+            action=ActivityLog.Action.DOWNLOAD,
+            description=f"Échec de déchiffrement (tag invalide) pour {document.title}",
+            document=document,
+            ip_address=get_client_ip(request)
+        )
+        return redirect('files')
+    except Exception as e:
+        # Autres erreurs (clé incorrecte, etc.)
+        messages.error(request, f"Erreur de déchiffrement : {str(e)}")
+        return redirect('files')
+
+    # 5. (Optionnel) Vérification de l'intégrité du contenu original via le hash
+    if document.file_hash:
+        computed_hash = hashlib.sha256(decrypted_data).hexdigest()
+        if computed_hash != document.file_hash:
+            # Le contenu déchiffré ne correspond pas au hash original => fichier corrompu
+            messages.error(request, "L'intégrité du fichier est compromise. Téléchargement bloqué.")
+            ActivityLog.objects.create(
+                user=request.user,
+                action=ActivityLog.Action.DOWNLOAD,
+                description=f"Échec de vérification d'intégrité pour {document.title} (hash mismatch)",
+                document=document,
+                ip_address=get_client_ip(request)
+            )
+            return redirect('files')
+
+    # 6. Journalisation réussie
+    ActivityLog.objects.create(
+        user=request.user,
+        action=ActivityLog.Action.DOWNLOAD,
+        description=f"Téléchargement du document déchiffré: {document.title}",
+        document=document,
+        ip_address=get_client_ip(request)
+    )
+
+    # 7. Retourner le contenu déchiffré
+    response = HttpResponse(decrypted_data, content_type=document.file_type or 'application/octet-stream')
+    response['Content-Disposition'] = f'attachment; filename="{document.title}"'
+    response['X-Decrypted'] = 'AES-256-GCM'
+    return response
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -313,28 +374,47 @@ def delete_document(request, slug):
 @login_required
 @require_http_methods(["POST"])
 def share_document(request, slug):
+    """
+    Partage un document via DocumentAccessPolicy.
+    - Si email fourni : partage direct avec un utilisateur (notification envoyée)
+    - Sinon : création d'un lien public avec token
+    """
     try:
         document = get_object_or_404(Document, slug=slug, owner=request.user)
-        document.is_shared = True
-        document.save()
+        
+        # Récupérer les paramètres du formulaire
         email = request.POST.get('email')
-        permission = request.POST.get('permission', 'view')
+        permission = request.POST.get('permission', 'view')  # view, download, edit
         days_valid = int(request.POST.get('days_valid', 7))
         
-        share = DocumentShare.objects.create(
+        # Déterminer les droits accordés
+        can_view = True  # toujours accordé
+        can_download = permission in ['download', 'edit']
+        can_edit = permission == 'edit'
+        
+        # Créer la politique d'accès
+        policy = DocumentAccessPolicy.objects.create(
             document=document,
-            shared_by=request.user,
-            permission=permission,
+            created_by=request.user,
             is_active=True,
-            expires_at=timezone.now() + timedelta(days=days_valid)
+            expires_at=timezone.now() + timedelta(days=days_valid),
+            can_view=can_view,
+            can_download=can_download,
+            can_edit=can_edit,
+            # Les champs target_user, share_token seront remplis plus tard
         )
         
+        share_url = None
+        token = None
+        
         if email:
+            # Partage avec un utilisateur spécifique
             try:
                 shared_user = User.objects.get(email=email)
-                share.shared_with = shared_user
-                share.save()
+                policy.target_user = shared_user
+                policy.save()
                 
+                # Notification
                 Notification.objects.create(
                     user=shared_user,
                     title="Nouveau document partagé",
@@ -342,8 +422,21 @@ def share_document(request, slug):
                     type=Notification.Type.INFO
                 )
             except User.DoesNotExist:
+                # Si l'utilisateur n'existe pas, on supprime la politique créée et on renvoie une erreur
+                policy.delete()
                 return JsonResponse({'error': 'Utilisateur non trouvé'}, status=404)
+        else:
+            # Partage par lien public : génération d'un token
+            policy.share_token = uuid.uuid4()
+            policy.save()
+            token = str(policy.share_token)
+            share_url = f"{request.build_absolute_uri('/')}share/{token}/"
         
+        # Marquer le document comme partagé (utile pour l'interface)
+        document.is_shared = True
+        document.save()
+        
+        # Journalisation
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.SHARE,
@@ -352,17 +445,19 @@ def share_document(request, slug):
             ip_address=get_client_ip(request)
         )
         
-        share_url = f"{request.build_absolute_uri('/')}share/{share.token}/"
-        
         return JsonResponse({
             'success': True,
             'message': 'Document partagé avec succès',
-            'share_url': share_url if not email else None,
-            'token': str(share.token)
+            'share_url': share_url,
+            'token': token,
+            'policy_id': str(policy.id)  # optionnel pour référence
         })
         
     except Document.DoesNotExist:
         return JsonResponse({'error': 'Document non trouvé'}, status=404)
+    except Exception as e:
+        # Gestion des erreurs imprévues
+        return JsonResponse({'error': str(e)}, status=500)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -423,30 +518,47 @@ def list_documents_api(request):
 @never_cache
 def shared_document_view(request, token):
     """
-    Accès à un document partagé via lien public.
+    Accès à un document partagé via lien public (token).
+    Utilise DocumentAccessPolicy avec share_token.
     """
-    try:
-        share = DocumentShare.objects.get(token=token, is_active=True)
-        
-        if share.is_expired():
-            share.is_active = False
-            share.save()
-            return render(request, 'share_expired.html', {'message': 'Ce lien a expiré.'})
-        
-        document = share.document
-        
-        context = {
-            'document': document,
-            'share': share,
-            'shared_by': share.shared_by,
-            'can_download': share.permission in ['download', 'edit'],
-            'can_view': True,
-        }
-        
-        return render(request, 'shared_document.html', context)
-        
-    except DocumentShare.DoesNotExist:
+    if not token:
         return render(request, 'share_expired.html', {'message': 'Lien de partage invalide.'})
+
+    try:
+        # Récupérer la politique active avec ce token
+        policy = DocumentAccessPolicy.objects.get(
+            share_token=token,
+            is_active=True,
+            can_view=True  # Assure que la politique autorise la visualisation
+        )
+    except DocumentAccessPolicy.DoesNotExist:
+        return render(request, 'share_expired.html', {'message': 'Lien de partage invalide.'})
+
+    # Vérifier l'expiration
+    if policy.is_expired():
+        policy.is_active = False
+        policy.save()
+        return render(request, 'share_expired.html', {'message': 'Ce lien a expiré.'})
+
+    document = policy.document
+
+    # Construire le contexte pour la template
+    context = {
+        'document': document,
+        'share': {
+            'shared_by': policy.created_by,          # L'émetteur
+            'permission': 'edit' if policy.can_edit else ('download' if policy.can_download else 'view'),
+            'expires_at': policy.expires_at,
+            'is_active': policy.is_active,
+            # On garde une compatibilité avec l'ancien template en ajoutant les attributs nécessaires
+        },
+        'shared_by': policy.created_by,              # Pour un accès direct
+        'can_download': policy.can_download,         # booléen
+        'can_view': True,                            # toujours vrai ici
+        'can_edit': policy.can_edit,                 # si besoin
+    }
+
+    return render(request, 'shared_document.html', context)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -456,25 +568,78 @@ def shared_document_view(request, token):
 @never_cache
 def download_shared_file(request, token):
     """
-    Téléchargement d'un document depuis un lien partagé.
+    Téléchargement d'un document depuis un lien partagé (token).
+    Utilise DocumentAccessPolicy et déchiffre le fichier avec vérification.
     """
     try:
-        share = DocumentShare.objects.get(token=token, is_active=True)
-        
-        if share.is_expired():
-            return JsonResponse({'error': 'Lien expiré'}, status=403)
-        
-        if share.permission not in ['download', 'edit']:
-            return JsonResponse({'error': 'Permission non accordée'}, status=403)
-        
-        document = share.document
-        
-        response = FileResponse(document.file.open(), content_type=document.file_type)
+        policy = DocumentAccessPolicy.objects.get(
+            share_token=token,
+            is_active=True,
+            can_view=True
+        )
+    except DocumentAccessPolicy.DoesNotExist:
+        return JsonResponse({'error': 'Lien de partage invalide.'}, status=404)
+
+    # Vérifier l'expiration
+    if policy.is_expired():
+        policy.is_active = False
+        policy.save()
+        return JsonResponse({'error': 'Ce lien a expiré.'}, status=403)
+
+    # Vérifier la permission de téléchargement
+    if not (policy.can_download or policy.can_edit):
+        return JsonResponse({'error': 'Permission non accordée pour le téléchargement.'}, status=403)
+
+    document = policy.document
+
+    # Tentative de déchiffrement (si DocumentCryptoMeta existe)
+    try:
+        crypto_meta = document.crypto_meta
+    except DocumentCryptoMeta.DoesNotExist:
+        # Si le document n'est pas chiffré, on le sert en clair (fallback)
+        response = FileResponse(document.file.open(), content_type=document.file_type or 'application/octet-stream')
         response['Content-Disposition'] = f'attachment; filename="{document.title}"'
         return response
-        
-    except DocumentShare.DoesNotExist:
-        return JsonResponse({'error': 'Lien invalide'}, status=404)
+
+    # Lire le fichier chiffré
+    try:
+        encrypted_blob = document.file.read()
+    except Exception:
+        return JsonResponse({'error': 'Erreur de lecture du fichier.'}, status=500)
+
+    # Déchiffrer avec vérification du tag
+    try:
+        fernet = Fernet(settings.MASTER_KEY.encode())
+        wrapped_dek = crypto_meta.wrapped_dek
+        iv = bytes.fromhex(crypto_meta.iv)
+        tag = bytes.fromhex(crypto_meta.auth_tag)
+
+        dek = fernet.decrypt(wrapped_dek.encode())
+
+        # Le blob stocké contient IV + Ciphertext + Tag (12 + longueur + 16)
+        # Si vous stockez uniquement le ciphertext pur, ajustez cette extraction
+        ciphertext = encrypted_blob[12:-16]
+
+        cipher = AES.new(dek, AES.MODE_GCM, nonce=iv)
+        decrypted_data = cipher.decrypt_and_verify(ciphertext, tag)
+
+    except ValueError:
+        # Tag invalide = fichier corrompu ou modifié
+        return JsonResponse({'error': 'Le fichier est corrompu ou a été altéré.'}, status=403)
+    except Exception:
+        return JsonResponse({'error': 'Erreur de déchiffrement.'}, status=500)
+
+    # Vérification facultative du hash (intégrité du contenu original)
+    if document.file_hash:
+        computed_hash = hashlib.sha256(decrypted_data).hexdigest()
+        if computed_hash != document.file_hash:
+            return JsonResponse({'error': 'L’intégrité du fichier est compromise.'}, status=403)
+
+    # Retourner le fichier déchiffré
+    response = HttpResponse(decrypted_data, content_type=document.file_type or 'application/octet-stream')
+    response['Content-Disposition'] = f'attachment; filename="{document.title}"'
+    response['X-Decrypted'] = 'AES-256-GCM'
+    return response
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -487,26 +652,35 @@ def dashboard_stats(request):
     API retournant les statistiques pour le dashboard.
     """
     user = request.user
-    
-    # Statistiques des documents
-    documents = Document.objects.filter(owner=user)
-    total_files = documents.count()
-    total_size = sum(doc.file_size for doc in documents)
+
+    # Statistiques des documents possédés par l'utilisateur
+    owned_documents = Document.objects.filter(owner=user)
+    total_files = owned_documents.count()
+    total_size = sum(doc.file_size for doc in owned_documents)
     total_size_gb = total_size / (1024 * 1024 * 1024)
-    
-    # Statistiques de partage
-    shares_sent = DocumentShare.objects.filter(shared_by=user).count()
-    shares_received = DocumentShare.objects.filter(shared_with=user, is_active=True).count()
-    
-    # Dernière activité
-    last_upload = documents.order_by('-created_at').first()
-    
-    # Activité récente (24h)
+
+    # Statistiques de partage avec DocumentAccessPolicy
+    # Partages envoyés (politiques créées par l'utilisateur, actives)
+    shares_sent = DocumentAccessPolicy.objects.filter(
+        created_by=user,
+        is_active=True
+    ).count()
+
+    # Partages reçus (politiques ciblant directement l'utilisateur, actives)
+    shares_received = DocumentAccessPolicy.objects.filter(
+        target_user=user,
+        is_active=True
+    ).count()
+
+    # Dernier document uploadé par l'utilisateur
+    last_upload = owned_documents.order_by('-created_at').first()
+
+    # Activité récente (24h) de l'utilisateur
     recent_activity = ActivityLog.objects.filter(
         user=user,
         created_at__gte=timezone.now() - timedelta(hours=24)
     ).count()
-    
+
     return JsonResponse({
         'total_files': total_files,
         'total_storage_gb': round(total_size_gb, 2),
@@ -521,7 +695,7 @@ def dashboard_stats(request):
 
 @login_required
 def create_document_view(request):
-    """Création d'un document avec choix multiples de diffusion"""
+    """Création d'un document avec chiffrement et choix multiples de diffusion (via DocumentAccessPolicy)"""
     
     if request.method == 'POST':
         title = request.POST.get('title')
@@ -529,8 +703,9 @@ def create_document_view(request):
         file = request.FILES.get('file')
         category = request.POST.get('category', 'other')
         
-        permission_types = request.POST.getlist('permission_types')
+        permission_types = request.POST.getlist('permission_types')  # ['global', 'department', 'specific']
         
+        # ── Validations ─────────────────────────────────────────────
         if not title or not file:
             messages.error(request, "Le titre et le fichier sont obligatoires.")
             return redirect('create_document')
@@ -539,121 +714,257 @@ def create_document_view(request):
             messages.error(request, "Veuillez sélectionner au moins un type de diffusion.")
             return redirect('create_document')
         
-        # ✅ Vérifier la taille du fichier
         if file.size > 100 * 1024 * 1024:
             messages.error(request, "Fichier trop volumineux (max 100 MB)")
             return redirect('create_document')
         
-        # ✅ Vérifier le type de fichier
-        allowed_types = ['.pdf', '.docx', '.zip', '.xlsx', '.png', '.jpg', '.jpeg', '.txt', '.md', '.pptx']
+        allowed_extensions = ['.pdf', '.docx', '.zip', '.xlsx', '.png', '.jpg', '.jpeg', '.txt', '.md', '.pptx']
         file_ext = os.path.splitext(file.name)[1].lower()
-        if file_ext not in allowed_types:
+        if file_ext not in allowed_extensions:
             messages.error(request, f"Type de fichier non supporté: {file_ext}")
             return redirect('create_document')
         
-        # ✅ Création du document
+        # ── Lire et chiffrer le contenu ─────────────────────────────
+        try:
+            file_content = file.read()
+            crypto_data = encrypt_file_content(file_content)  # retourne dict avec encrypted_blob, file_hash, wrapped_dek, iv, tag
+        except Exception as e:
+            messages.error(request, f"Erreur lors du chiffrement : {str(e)}")
+            return redirect('create_document')
+        
+        # ── Création du document avec le fichier chiffré ────────────
+        encrypted_file = ContentFile(crypto_data['encrypted_blob'], name=file.name)
+        
         document = Document.objects.create(
             owner=request.user,
             title=title,
             description=description,
-            file=file,
-            file_size=file.size,
+            file=encrypted_file,               # ← stockage du blob chiffré
+            file_size=file.size,               # taille originale (pour statistiques)
             file_type=file.content_type,
+            file_hash=crypto_data['file_hash'],
             category=category,
             status=Document.Status.ENCRYPTED
         )
         
-        # ✅ Création des permissions
-        permission = DocumentPermission.objects.create(
+        # ── Création des métadonnées de chiffrement ──────────────────
+        DocumentCryptoMeta.objects.create(
             document=document,
-            permission_types=','.join(permission_types)
+            wrapped_dek=crypto_data['wrapped_dek'],
+            iv=crypto_data['iv'],
+            auth_tag=crypto_data['tag'],
+            master_key_id=settings.MASTER_KEY_ID,  # ex: 'v1' (à définir dans settings)
+            algorithm='AES-256-GCM'
         )
         
-        # ✅ Gestion des départements (sélection multiple)
+        # ── Création des politiques d'accès (DocumentAccessPolicy) ──
+        # Pour chaque type de diffusion sélectionné, on crée une ou plusieurs politiques
+        policies_created = []
+        
+        # 1) Diffusion GLOBALE
+        if 'global' in permission_types:
+            policy = DocumentAccessPolicy.objects.create(
+                document=document,
+                created_by=request.user,
+                is_global=True,
+                can_view=True,
+                can_download=True,
+                can_edit=False,
+                is_active=True,
+                expires_at=None  # pas d'expiration
+            )
+            policies_created.append('global')
+        
+        # 2) Diffusion par DÉPARTEMENT
         if 'department' in permission_types:
-            departments = request.POST.getlist('departments')
-            if departments:
-                # Filtrer les IDs valides
-                valid_depts = Department.objects.filter(id__in=departments)
-                permission.departments.set(valid_depts)
+            department_ids = request.POST.getlist('departments')
+            if department_ids:
+                departments = Department.objects.filter(id__in=department_ids)
+                for dept in departments:
+                    policy = DocumentAccessPolicy.objects.create(
+                        document=document,
+                        created_by=request.user,
+                        is_global=False,
+                        target_department=dept,
+                        can_view=True,
+                        can_download=True,
+                        can_edit=False,
+                        is_active=True,
+                        expires_at=None
+                    )
+                policies_created.append(f'départements ({departments.count()})')
+            else:
+                messages.warning(request, "Vous avez sélectionné 'Département' mais aucun département choisi. Aucune politique créée pour ce type.")
         
-        # ✅ Gestion des utilisateurs spécifiques (sélection multiple)
+        # 3) Diffusion SPÉCIFIQUE (utilisateurs)
         if 'specific' in permission_types:
-            users = request.POST.getlist('users')
-            if users:
-                # Filtrer les IDs valides
-                valid_users = User.objects.filter(id__in=users)
-                permission.users.set(valid_users)
+            user_ids = request.POST.getlist('users')
+            if user_ids:
+                users = User.objects.filter(id__in=user_ids)
+                for user_target in users:
+                    policy = DocumentAccessPolicy.objects.create(
+                        document=document,
+                        created_by=request.user,
+                        is_global=False,
+                        target_user=user_target,
+                        can_view=True,
+                        can_download=True,
+                        can_edit=False,
+                        is_active=True,
+                        expires_at=None
+                    )
+                policies_created.append(f'utilisateurs ({users.count()})')
+            else:
+                messages.warning(request, "Vous avez sélectionné 'Spécifique' mais aucun utilisateur choisi. Aucune politique créée pour ce type.")
         
-        # Journalisation
+        # ── Journalisation ──────────────────────────────────────────
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.UPLOAD,
-            description=f"Document '{title}' créé avec diffusion: {', '.join(permission_types)}",
+            description=f"Document '{title}' créé avec diffusion: {', '.join(policies_created)}",
             document=document,
             ip_address=get_client_ip(request)
         )
         
-        messages.success(request, f"Document '{title}' créé avec succès !")
+        messages.success(request, f"Document '{title}' créé avec succès ! (chiffré avec AES-256-GCM)")
         return redirect('files')
     
-    # GET - Afficher le formulaire
+    # ── GET : afficher le formulaire ────────────────────────────────
     users = User.objects.exclude(id=request.user.id)
     departments = Department.objects.all()
+    
+    # On garde la liste des types de diffusion possibles (pour l'affichage)
+    PERMISSION_TYPE_CHOICES = [
+        ('global', 'Global (toute la structure)'),
+        ('department', 'Département (service)'),
+        ('specific', 'Spécifique (personnes)'),
+    ]
     
     return render(request, 'create_doc.html', {
         'users': users,
         'departments': departments,
-        'permission_type_choices': DocumentPermission.PermissionType.choices
+        'permission_type_choices': PERMISSION_TYPE_CHOICES,
     })
 
 
 @login_required
 def update_document_permissions(request, slug):
-    """Mettre à jour les permissions d'un document existant"""
+    """Mettre à jour les permissions d'un document existant (via DocumentAccessPolicy)"""
     document = get_object_or_404(Document, slug=slug, owner=request.user)
-    permission = DocumentPermission.objects.filter(document=document).first()
     
     if request.method == 'POST':
-        permission_type = request.POST.get('permission_type', 'specific')
-        permission.permission_type = permission_type
+        # Récupérer le type de diffusion sélectionné (un seul type)
+        permission_type = request.POST.get('permission_type', 'global')  # 'global', 'department', 'specific'
         
-        # Nettoyer les anciennes relations
-        permission.departments.clear()
-        permission.users.clear()
+        # Supprimer toutes les anciennes politiques pour ce document (seul le propriétaire peut le faire)
+        with transaction.atomic():
+            document.access_policies.all().delete()
+            
+            # Créer les nouvelles politiques selon le type
+            if permission_type == 'global':
+                # Une seule politique globale
+                DocumentAccessPolicy.objects.create(
+                    document=document,
+                    created_by=request.user,
+                    is_global=True,
+                    can_view=True,
+                    can_download=True,
+                    can_edit=False,   # À ajuster selon vos besoins
+                    is_active=True,
+                    expires_at=None
+                )
+                description = "Global (toute la structure)"
+                
+            elif permission_type == 'department':
+                departments_ids = request.POST.getlist('departments')
+                if departments_ids:
+                    departments = Department.objects.filter(id__in=departments_ids)
+                    for dept in departments:
+                        DocumentAccessPolicy.objects.create(
+                            document=document,
+                            created_by=request.user,
+                            is_global=False,
+                            target_department=dept,
+                            can_view=True,
+                            can_download=True,
+                            can_edit=False,
+                            is_active=True,
+                            expires_at=None
+                        )
+                    description = f"Départements ({', '.join(dept.name for dept in departments)})"
+                else:
+                    messages.warning(request, "Aucun département sélectionné, aucune politique créée.")
+                    return redirect('view_document', slug=document.slug)
+                
+            elif permission_type == 'specific':
+                users_ids = request.POST.getlist('users')
+                if users_ids:
+                    users = User.objects.filter(id__in=users_ids)
+                    for u in users:
+                        DocumentAccessPolicy.objects.create(
+                            document=document,
+                            created_by=request.user,
+                            is_global=False,
+                            target_user=u,
+                            can_view=True,
+                            can_download=True,
+                            can_edit=False,
+                            is_active=True,
+                            expires_at=None
+                        )
+                    description = f"Utilisateurs spécifiques ({', '.join(u.full_name for u in users)})"
+                else:
+                    messages.warning(request, "Aucun utilisateur sélectionné, aucune politique créée.")
+                    return redirect('view_document', slug=document.slug)
+            else:
+                messages.error(request, "Type de diffusion non reconnu.")
+                return redirect('view_document', slug=document.slug)
         
-        if permission_type == 'department':
-            departments = request.POST.getlist('departments')
-            if departments:
-                permission.departments.set(Group.objects.filter(id__in=departments))
-        
-        elif permission_type == 'specific':
-            users = request.POST.getlist('users')
-            if users:
-                permission.users.set(User.objects.filter(id__in=users))
-        
-        permission.save()
-        
+        # Journalisation
         ActivityLog.objects.create(
             user=request.user,
             action=ActivityLog.Action.SHARE,
-            description=f"Permissions du document '{document.title}' mises à jour en {dict(DocumentPermission.PermissionType.choices).get(permission_type)}",
+            description=f"Permissions du document '{document.title}' mises à jour en {description}",
             document=document,
             ip_address=get_client_ip(request)
         )
         
         messages.success(request, "Permissions mises à jour avec succès !")
-        return redirect('share_detail', slug=slug)
+        return redirect('view_document', slug=document.slug)  # ou 'files'
     
-    departments = Group.objects.all()
+    # ── GET : afficher le formulaire avec les données actuelles ──
+    # Déterminer le type actuel à partir des politiques existantes
+    policies = document.access_policies.filter(is_active=True)
+    current_type = None
+    selected_departments = []
+    selected_users = []
+    
+    if policies.filter(is_global=True).exists():
+        current_type = 'global'
+    elif policies.filter(target_department__isnull=False).exists():
+        current_type = 'department'
+        selected_departments = list(policies.filter(target_department__isnull=False).values_list('target_department_id', flat=True))
+    elif policies.filter(target_user__isnull=False).exists():
+        current_type = 'specific'
+        selected_users = list(policies.filter(target_user__isnull=False).values_list('target_user_id', flat=True))
+    else:
+        current_type = 'global'  # valeur par défaut
+    
+    departments = Department.objects.all()
     users = User.objects.exclude(id=request.user.id)
     
     context = {
         'document': document,
-        'permission': permission,
+        'current_type': current_type,
+        'selected_departments': selected_departments,
+        'selected_users': selected_users,
         'departments': departments,
         'users': users,
-        'permission_types': DocumentPermission.PermissionType.choices
+        'permission_types': [
+            ('global', 'Global (toute la structure)'),
+            ('department', 'Département (service)'),
+            ('specific', 'Spécifique (personnes)'),
+        ],
     }
     return render(request, 'update_permissions.html', context)
 
@@ -662,35 +973,35 @@ def update_document_permissions(request, slug):
 def view_document(request, slug):
     """Visualiser un document en ligne avec tous ses détails"""
     document = get_object_or_404(Document, slug=slug)
-    
-    # Vérifier les permissions d'accès
     user = request.user
-    has_access = False
-    is_owner = document.owner == user
-    
-    # Propriétaire
-    if is_owner:
-        has_access = True
+    is_owner = (document.owner == user)
+
+    # ── Vérifier les permissions d'accès (Zero Trust) ──────────────
+    if not is_owner and not user.is_superuser:
+        now = timezone.now()
+        policies = document.access_policies.filter(is_active=True).filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+        )
+        has_access = False
+        for policy in policies:
+            if policy.is_global:
+                has_access = True
+                break
+            if policy.target_user == user:
+                has_access = True
+                break
+            if policy.target_department and UserDepartment.objects.filter(
+                user=user, department=policy.target_department
+            ).exists():
+                has_access = True
+                break
+        if not has_access:
+            messages.error(request, "Vous n'avez pas accès à ce document.")
+            return redirect('files')
     else:
-        # Vérifier les permissions du document
-        permissions = DocumentPermission.objects.filter(document=document).first()
-        if permissions:
-            if 'global' in permissions.permission_types:
-                has_access = True
-            elif 'department' in permissions.permission_types:
-                user_departments = UserDepartment.objects.filter(user=user).values_list('department_id', flat=True)
-                if permissions.departments.filter(id__in=user_departments).exists():
-                    has_access = True
-                if permissions.departments.filter(head=user).exists():
-                    has_access = True
-            elif 'specific' in permissions.permission_types and permissions.users.filter(id=user.id).exists():
-                has_access = True
-    
-    if not has_access:
-        messages.error(request, "Vous n'avez pas accès à ce document.")
-        return redirect('files')
-    
-    # Journalisation
+        has_access = True  # propriétaire ou superadmin
+
+    # ── Journalisation ─────────────────────────────────────────────
     ActivityLog.objects.create(
         user=user,
         action=ActivityLog.Action.VIEW,
@@ -698,14 +1009,12 @@ def view_document(request, slug):
         document=document,
         ip_address=get_client_ip(request)
     )
-    
-    # ✅ VÉRIFICATION DU FICHIER - ÉVITER L'ERREUR
+
+    # ── Vérification de l'existence physique du fichier ────────────
     file_exists = False
     file_url = None
     file_type = 'unknown'
-    
     try:
-        # Vérifier si le fichier existe physiquement
         if document.file and hasattr(document.file, 'path') and document.file.name:
             import os
             if os.path.exists(document.file.path):
@@ -713,27 +1022,30 @@ def view_document(request, slug):
                 file_url = document.file.url
                 file_type = document.file.name.split('.')[-1].lower()
             else:
-                messages.warning(request, "Le fichier associé à ce document est introuvable. Veuillez le réuploader.")
+                messages.warning(request, "Le fichier associé à ce document est introuvable.")
     except (ValueError, OSError, AttributeError):
         messages.warning(request, "Le fichier associé à ce document est corrompu ou introuvable.")
-    
-    # Récupérer toutes les versions
+
+    # ── Versions du document ──────────────────────────────────────
     versions = DocumentVersion.objects.filter(document=document).order_by('-version_number')
-    
-    # Récupérer les permissions
-    permissions = DocumentPermission.objects.filter(document=document).first()
-    
-    # Récupérer les partages
-    shares = DocumentShare.objects.filter(document=document, is_active=True)
-    
-    # Types supportés pour la visualisation en ligne
+
+    # ── Politiques d'accès (pour affichage) ──────────────────────
+    active_policies = document.access_policies.filter(is_active=True)
+
+    # On construit des listes pour le template (compatibilité)
+    # On peut aussi passer directement les politiques
+    permissions = None  # plus utilisé, mais on peut garder pour template
+    shares = active_policies  # on expose les politiques comme partages
+
+    # ── Types de fichiers visualisables en ligne ──────────────────
     viewable_types = [
         'pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp',
         'mp4', 'webm', 'ogg', 'mp3', 'wav', 'm4a',
         'txt', 'md', 'py', 'js', 'html', 'css', 'json', 'xml', 'yml', 'yaml', 'sh', 'bat', 'ps1'
     ]
     can_view_inline = file_exists and file_type in viewable_types
-    
+
+    # ── Contexte ──────────────────────────────────────────────────
     context = {
         'document': document,
         'is_owner': is_owner,
@@ -742,14 +1054,17 @@ def view_document(request, slug):
         'file_type': file_type,
         'file_url': file_url,
         'versions': versions,
-        'permissions': permissions,
-        'shares': shares,
+        'shares': shares,                     # nouvelles politiques
         'total_versions': versions.count(),
         'category_choices': Document.Category.choices,
         'status_choices': Document.Status.choices,
-        'permission_type_choices': DocumentPermission.PermissionType.choices,
+        # Pour compatibilité, on garde ces clés vides ou adaptées
+        'permissions': None,                  # obsolète
+        'permission_type_choices': [],        # plus utilisé
         'users': User.objects.exclude(id=user.id),
         'departments': Department.objects.all(),
+        # Optionnel : ajouter la crypto_meta pour savoir si chiffré
+        'is_encrypted': hasattr(document, 'crypto_meta'),
     }
     return render(request, 'view_document.html', context)
 
@@ -757,10 +1072,10 @@ def view_document(request, slug):
 @login_required
 @require_http_methods(["POST"])
 def update_document(request, slug):
-    """Mettre à jour les informations d'un document"""
+    """Mettre à jour les informations d'un document et ses permissions (via DocumentAccessPolicy)"""
     document = get_object_or_404(Document, slug=slug, owner=request.user)
     
-    # Mise à jour des champs
+    # ── Mise à jour des métadonnées ──────────────────────────────
     title = request.POST.get('title')
     description = request.POST.get('description')
     category = request.POST.get('category')
@@ -771,44 +1086,138 @@ def update_document(request, slug):
         document.description = description
     if category:
         document.category = category
-    
     document.save()
     
-    # Mise à jour des permissions
+    # ── Mise à jour des permissions (si le champ est envoyé) ────
     permission_types = request.POST.getlist('permission_types')
-    if permission_types:
-        permission, created = DocumentPermission.objects.get_or_create(document=document)
-        permission.permission_types = ','.join(permission_types)
-        
-        # Gestion des départements
-        if 'department' in permission_types:
-            departments = request.POST.getlist('departments')
-            if departments:
-                permission.departments.set(Department.objects.filter(id__in=departments))
-            else:
-                permission.departments.clear()
-        
-        # Gestion des utilisateurs spécifiques
-        if 'specific' in permission_types:
-            users = request.POST.getlist('users')
-            if users:
-                permission.users.set(User.objects.filter(id__in=users))
-            else:
-                permission.users.clear()
-        
-        permission.save()
     
-    ActivityLog.objects.create(
-        user=request.user,
-        action=ActivityLog.Action.EDIT,
-        description=f"Mise à jour du document: {document.title}",
-        document=document,
-        ip_address=get_client_ip(request)
-    )
+    if permission_types:
+        with transaction.atomic():
+            # Supprimer toutes les anciennes politiques pour ce document
+            document.access_policies.all().delete()
+            
+            # Créer les nouvelles politiques selon les types sélectionnés
+            policies_created = []
+            
+            # 1) Global
+            if 'global' in permission_types:
+                DocumentAccessPolicy.objects.create(
+                    document=document,
+                    created_by=request.user,
+                    is_global=True,
+                    can_view=True,
+                    can_download=True,
+                    can_edit=False,
+                    is_active=True,
+                    expires_at=None
+                )
+                policies_created.append('global')
+            
+            # 2) Départements
+            if 'department' in permission_types:
+                department_ids = request.POST.getlist('departments')
+                if department_ids:
+                    departments = Department.objects.filter(id__in=department_ids)
+                    for dept in departments:
+                        DocumentAccessPolicy.objects.create(
+                            document=document,
+                            created_by=request.user,
+                            is_global=False,
+                            target_department=dept,
+                            can_view=True,
+                            can_download=True,
+                            can_edit=False,
+                            is_active=True,
+                            expires_at=None
+                        )
+                    policies_created.append(f'départements ({departments.count()})')
+                else:
+                    messages.warning(request, "Vous avez sélectionné 'Département' mais aucun département choisi. Aucune politique créée pour ce type.")
+            
+            # 3) Utilisateurs spécifiques
+            if 'specific' in permission_types:
+                user_ids = request.POST.getlist('users')
+                if user_ids:
+                    users = User.objects.filter(id__in=user_ids)
+                    for u in users:
+                        DocumentAccessPolicy.objects.create(
+                            document=document,
+                            created_by=request.user,
+                            is_global=False,
+                            target_user=u,
+                            can_view=True,
+                            can_download=True,
+                            can_edit=False,
+                            is_active=True,
+                            expires_at=None
+                        )
+                    policies_created.append(f'utilisateurs ({users.count()})')
+                else:
+                    messages.warning(request, "Vous avez sélectionné 'Spécifique' mais aucun utilisateur choisi. Aucune politique créée pour ce type.")
+            
+            # Si aucun type n'a abouti (cas de départements ou utilisateurs vides), on pourrait ne pas supprimer les anciennes ?
+            # Mais ici on les a déjà supprimées ; on peut recréer au moins une politique globale par défaut ?
+            # Pour rester cohérent, on laisse faire : si tout est vide, le document n'aura plus de politiques (sauf si on veut un fallback)
+            # On pourrait ajouter une politique globale par défaut si aucune n'est créée, mais ce n'est pas le comportement original.
+            # Je préfère laisser le document sans politique (il sera inaccessible sauf par le propriétaire).
+        
+        # Journalisation (mise à jour des permissions)
+        ActivityLog.objects.create(
+            user=request.user,
+            action=ActivityLog.Action.EDIT,
+            description=f"Mise à jour des permissions du document '{document.title}' : {', '.join(policies_created) if policies_created else 'aucune'}",
+            document=document,
+            ip_address=get_client_ip(request)
+        )
+    
+    else:
+        # Si aucun permission_types n'est envoyé, on ne touche pas aux politiques
+        # On logue juste la mise à jour des métadonnées
+        ActivityLog.objects.create(
+            user=request.user,
+            action=ActivityLog.Action.EDIT,
+            description=f"Mise à jour des informations du document: {document.title}",
+            document=document,
+            ip_address=get_client_ip(request)
+        )
     
     messages.success(request, "Document mis à jour avec succès.")
     return redirect('view_document', slug=document.slug)
 
+@login_required
+@never_cache
+def settings_view(request):
+    """
+    Page des paramètres de l'utilisateur.
+    Affiche les informations personnelles et la gestion de la 2FA.
+    """
+    user = request.user
+
+    # Récupérer le statut 2FA
+    mfa_enabled = user.mfa_enabled
+
+    # Gérer la désactivation via POST (si le bouton est cliqué)
+    if request.method == 'POST' and 'disable_2fa' in request.POST:
+        password = request.POST.get('password')
+        if not user.check_password(password):
+            messages.error(request, 'Mot de passe incorrect pour désactiver la 2FA.')
+        else:
+            # Désactiver la 2FA
+            user.mfa_enabled = False
+            user.mfa_secret = None
+            user.save(update_fields=['mfa_enabled', 'mfa_secret'])
+            messages.success(request, 'La double authentification a été désactivée avec succès.')
+        return redirect('settings')
+
+    # Si l'utilisateur vient d'activer la 2FA (message de succès)
+    if '2fa_activated' in request.GET:
+        messages.success(request, 'Double authentification activée avec succès !')
+
+    context = {
+        'user': user,
+        'mfa_enabled': mfa_enabled,
+    }
+    return render(request, 'settings.html', context)
 
 @login_required
 @require_http_methods(["POST"])
@@ -957,7 +1366,6 @@ def restore_version(request, version_id):
         file_content = old_file.read()
         old_file.close()
         
-        from django.core.files.base import ContentFile
         
         # Créer un nouveau fichier avec le contenu de l'ancienne version
         new_file = ContentFile(file_content, name=old_file.name)

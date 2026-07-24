@@ -11,7 +11,20 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
+import base64
 from pathlib import Path
+
+# La Master Key doit être une chaîne base64 de 32 octets (Fernet)
+MASTER_KEY = os.environ.get('DOCUSAFE_MASTER_KEY')
+
+# En développement, on peut en générer une automatiquement (MAIS PAS EN PROD)
+if not MASTER_KEY:
+    # Génération d'une clé Fernet aléatoire (pour dev seulement)
+    from cryptography.fernet import Fernet
+    MASTER_KEY = Fernet.generate_key().decode()
+    print("⚠️  WARNING: Master key générée à la volée. Définissez DOCUSAFE_MASTER_KEY en variable d'environnement pour la production.")
+
+MASTER_KEY_ID = 'v1'
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -43,6 +56,7 @@ INSTALLED_APPS = [
     'authentification.apps.AuthentificationConfig',
     'user.apps.UserConfig',
     # 'admin.apps.AdminConfig',
+
 ]
 
 MIDDLEWARE = [
@@ -90,7 +104,7 @@ DATABASES = {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'Shared_db',
         'USER': 'postgres',
-        'PASSWORD': 'hermine',
+        'PASSWORD': 'postgres',
         'HOST': 'localhost',
         'PORT': '5432',
     }
@@ -114,6 +128,17 @@ AUTH_PASSWORD_VALIDATORS = [
         'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator',
     },
 ]
+
+# Configuration pour utiliser vos champs existants
+TWO_FACTOR_USER_SECRET_FIELD = 'mfa_secret'
+TWO_FACTOR_USER_ENABLED_FIELD = 'mfa_enabled'
+
+# Rediriger vers votre dashboard après validation 2FA
+LOGIN_URL = 'login'
+LOGIN_REDIRECT_URL = 'dashboard'
+
+# (Optionnel) Désactiver la vérification 2FA en développement
+# TWO_FACTOR_VERBOSE_NAME = 'Authentification à deux facteurs'
 
 
 # Internationalization

@@ -5,114 +5,66 @@ from django.db import models
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django.utils.text import slugify
-from authentification.models import User
+from authentification.models import User, Department
  
 # Create your models here.
 # =============================================================
 # DOCUMENT
 # =============================================================
 class Document(models.Model):
-    """
-    Document sécurisé stocké dans le vault DocuSafe.
-    """
- 
+    """Document sécurisé - La source de vérité métier"""
+    
     class Status(models.TextChoices):
         ENCRYPTED = "encrypted", _("Chiffré")
-        PENDING   = "pending",   _("En attente")
-        REVOKED   = "revoked",   _("Révoqué")
- 
+        PENDING   = "pending",   _("En attente de chiffrement")
+        REVOKED   = "revoked",   _("Révoqué (accès bloqué)")
+    
     class Category(models.TextChoices):
-        CONTRACT  = "contract",  _("Contrat")
-        LEGAL     = "legal",     _("Juridique")
+        CONTRACT  = "contract", _("Contrat")
+        LEGAL     = "legal", _("Juridique")
         FINANCIAL = "financial", _("Financier")
-        HR        = "hr",        _("RH")
+        HR        = "hr", _("RH")
         TECHNICAL = "technical", _("Technique")
-        OTHER     = "other",     _("Autre")
- 
+        OTHER     = "other", _("Autre")
+
+    # ── Identité du document ──────────────────────────────────
     id          = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner       = models.ForeignKey(
         User, on_delete=models.CASCADE,
-        related_name="documents",
+        related_name="owned_documents",
         verbose_name=_("Propriétaire")
     )
-    slug = models.SlugField(
-        max_length=255, 
-        unique=True, 
-        blank=True, 
-        null=True,
-        verbose_name=_("Slug")
-    )
+    slug        = models.SlugField(max_length=255, unique=True, blank=True, null=True)
     title       = models.CharField(max_length=500, verbose_name=_("Titre"))
     description = models.TextField(null=True, blank=True, verbose_name=_("Description"))
-    file        = models.FileField(upload_to='documents/%Y/%m/', verbose_name=_("Fichier"))
+    category    = models.CharField(max_length=20, choices=Category.choices, default=Category.OTHER)
+    status      = models.CharField(max_length=20, choices=Status.choices, default=Status.ENCRYPTED)
+
+    # ── Fichier physique (sur le disque/S3) ──────────────────
+    file        = models.FileField(upload_to='documents/%Y/%m/', verbose_name=_("Fichier chiffré"))
     file_size   = models.PositiveBigIntegerField(default=0, verbose_name=_("Taille (octets)"))
-    file_type   = models.CharField(max_length=500, null=True, blank=True, verbose_name=_("Type MIME"))
- 
-    category    = models.CharField(
-        max_length=20, choices=Category.choices,
-        default=Category.OTHER, verbose_name=_("Catégorie")
-    )
-    status      = models.CharField(
-        max_length=20, choices=Status.choices,
-        default=Status.ENCRYPTED, verbose_name=_("Statut")
-    )
- 
-    is_shared   = models.BooleanField(default=False, verbose_name=_("Partagé"))
-    created_at  = models.DateTimeField(auto_now_add=True, verbose_name=_("Uploadé le"))
-    updated_at  = models.DateTimeField(auto_now=True, verbose_name=_("Modifié le"))
- 
+    file_type   = models.CharField(max_length=500, null=True, blank=True, verbose_name=_("Type MIME original"))
+    
+    # 🔐 NOUVEAU : Hash SHA-256 calculé AVANT chiffrement pour vérifier l'intégrité
+    file_hash   = models.CharField(max_length=64, blank=True, verbose_name=_("Hash SHA-256 (pré-chiffrement)"))
+
+    # ── Timestamps ────────────────────────────────────────────
+    created_at  = models.DateTimeField(auto_now_add=True)
+    updated_at  = models.DateTimeField(auto_now=True)
+
     class Meta:
         verbose_name = _("Document")
         verbose_name_plural = _("Documents")
         ordering = ['-created_at']
- 
+        permissions = [
+            ("can_decrypt_document", "Peut déchiffrer le contenu du document"),
+        ]
+
     def __str__(self):
         return f"{self.title} ({self.owner.full_name})"
- 
-    @property
-    def file_size_human(self):
-        """Retourne la taille lisible (Ko, Mo, Go)."""
-        size = self.file_size
-        for unit in ['o', 'Ko', 'Mo', 'Go']:
-            if size < 1024:
-                return f"{size:.1f} {unit}"
-            size /= 1024
-        return f"{size:.1f} To"
-    
-    def create_version(self, file, user, note='', changes_summary=''):
-        """Crée une nouvelle version du document"""
-        
-        
-        # Calculer le hash du fichier
-        sha256_hash = hashlib.sha256()
-        for chunk in file.chunks():
-            sha256_hash.update(chunk)
-        file_hash = sha256_hash.hexdigest()
-        
-        # Sauvegarder la version actuelle
-        current_version_number = (self.versions.order_by('-version_number').first().version_number if self.versions.exists() else 0) + 1
-        
-        DocumentVersion.objects.create(
-            document=self,
-            version_number=current_version_number,
-            file=self.file,
-            file_size=self.file_size,
-            file_hash=file_hash,
-            uploaded_by=user,
-            note=note,
-            changes_summary=changes_summary
-        )
-        
-        # Mettre à jour le document avec le nouveau fichier
-        self.file = file
-        self.file_size = file.size
-        self.updated_at = timezone.now()
-        self.save()
- 
-    
+
     def save(self, *args, **kwargs):
         if not self.slug:
-            # Générer un slug unique à partir du titre
             base_slug = slugify(self.title)
             slug = base_slug
             counter = 1
@@ -121,60 +73,39 @@ class Document(models.Model):
                 counter += 1
             self.slug = slug
         super().save(*args, **kwargs)
- 
- 
-# =============================================================
-# PARTAGE DE DOCUMENT
-# =============================================================
-class DocumentShare(models.Model):
-    """
-    Partage d'un document avec un autre utilisateur ou via lien temporaire.
-    """
- 
-    class Permission(models.TextChoices):
-        VIEW     = "view",     _("Lecture seule")
-        DOWNLOAD = "download", _("Téléchargement")
-        EDIT     = "edit",     _("Édition")
- 
-    document   = models.ForeignKey(
-        Document, on_delete=models.CASCADE,
-        related_name="shares", verbose_name=_("Document")
-    )
-    shared_by  = models.ForeignKey(
-        User, on_delete=models.CASCADE,
-        related_name="shares_sent",
-        verbose_name=_("Partagé par")
-    )
-    shared_with = models.ForeignKey(
-        User, on_delete=models.CASCADE,
-        related_name="shares_received",
-        null=True, blank=True,
-        verbose_name=_("Partagé avec")
-    )
-    permission  = models.CharField(
-        max_length=10, choices=Permission.choices,
-        default=Permission.VIEW, verbose_name=_("Permission")
-    )
-    # Lien temporaire
-    token       = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
-    expires_at  = models.DateTimeField(null=True, blank=True, verbose_name=_("Expire le"))
-    is_active   = models.BooleanField(default=True, verbose_name=_("Actif"))
- 
-    created_at  = models.DateTimeField(auto_now_add=True, verbose_name=_("Partagé le"))
- 
-    class Meta:
-        verbose_name = _("Partage")
-        verbose_name_plural = _("Partages")
-        ordering = ['-created_at']
- 
-    def is_expired(self):
-        if self.expires_at is None:
+
+    # ── Méthode utilitaire pour vérifier si un utilisateur a un droit ──
+    def user_has_access(self, user, action='view'):
+        """
+        Point d'entrée unique pour les permissions (Zero Trust).
+        Interroge la table DocumentAccessPolicy.
+        """
+        if not user or not user.is_authenticated:
             return False
-        return timezone.now() > self.expires_at
- 
-    def __str__(self):
-        target = self.shared_with or f"lien ({self.token})"
-        return f"{self.document.title} → {target}"
+        # Les super admins Django voient tout (metadata), mais pas le déchiffrement
+        # sauf s'ils ont la permission explicite.
+        if user.is_superuser:
+            return True  # ils voient la liste, mais le déchiffrement est bloqué plus tard
+        
+        now = timezone.now()
+        # Vérifie les politiques actives
+        policies = self.access_policies.filter(is_active=True).filter(
+            models.Q(expires_at__isnull=True) | models.Q(expires_at__gt=now)
+        )
+        
+        for policy in policies:
+            # 1. Accès Global
+            if policy.is_global:
+                return True
+            # 2. Accès par Département (si l'utilisateur est dans ce département)
+            if policy.target_department and user.departments.filter(department=policy.target_department).exists():
+                return True
+            # 3. Accès Individuel
+            if policy.target_user == user:
+                return True
+            # 4. Accès via Token (pour les liens) - on vérifie plus tard dans la vue
+            # Le token est géré séparément dans la vue avec une méthode dédiée.
+        return False
  
  
 # =============================================================
@@ -372,168 +303,141 @@ class SupportTicket(models.Model):
  
     def __str__(self):
         return f"[{self.get_priority_display()}] {self.subject} — {self.user}"
- 
-# =============================================================
-# DÉPARTEMENT
-# =============================================================
-class Department(models.Model):
-    name = models.CharField(max_length=100, unique=True, verbose_name=_("Nom"))
-    code = models.CharField(max_length=20, unique=True, blank=True, verbose_name=_("Code"))
-    description = models.TextField(blank=True, null=True, verbose_name=_("Description"))
-    head = models.ForeignKey(
-        'authentification.User', 
-        on_delete=models.SET_NULL, 
-        null=True, 
-        blank=True,
-        related_name="departments_managed",
-        verbose_name=_("Responsable")
-    )
-    parent = models.ForeignKey(
-        'self', 
-        on_delete=models.CASCADE, 
-        null=True, 
-        blank=True,
-        related_name="children",
-        verbose_name=_("Département parent")
-    )
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-    
-    class Meta:
-        verbose_name = _("Département")
-        verbose_name_plural = _("Départements")
-        ordering = ['name']
-    
-    def __str__(self):
-        return self.name
-    
-    def save(self, *args, **kwargs):
-        if not self.code:
-            self.code = slugify(self.name).upper()[:20]
-        super().save(*args, **kwargs)
-
-
-# =============================================================
-# UTILISATEUR - DÉPARTEMENT
-# =============================================================
-class UserDepartment(models.Model):
-
-    class Role(models.TextChoices):
-        MEMBER = "member", _("Membre")
-        MANAGER = "manager", _("Manager")
-        DIRECTOR = "director", _("Directeur")
-    
-    user = models.ForeignKey(
-        'authentification.User', 
-        on_delete=models.CASCADE,
-        related_name="departments",
-        verbose_name=_("Utilisateur")
-    )
-    department = models.ForeignKey(
-        Department, 
-        on_delete=models.CASCADE,
-        related_name="members",
-        verbose_name=_("Département")
-    )
-    role = models.CharField(
-        max_length=10, 
-        choices=Role.choices,
-        default=Role.MEMBER,
-        verbose_name=_("Rôle")
-    )
-    joined_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Date d'arrivée"))
-    
-    class Meta:
-        verbose_name = _("Département utilisateur")
-        verbose_name_plural = _("Départements utilisateurs")
-        unique_together = ('user', 'department')
-    
-    def __str__(self):
-        return f"{self.user.full_name} - {self.department.name} ({self.get_role_display()})"
 
 
 # =============================================================
 # PERMISSION DE DOCUMENT (corrigée)
 # =============================================================
-class DocumentPermission(models.Model):
+# documents/models.py (suite)
+
+class DocumentAccessPolicy(models.Model):
     """
-    Permissions avancées pour les documents 
-    - Plusieurs types de diffusion peuvent être combinés
+    Politique d'accès unique.
+    Gère le Global, les Départements, les Utilisateurs et les Liens Temporaires.
     """
-    
-    class PermissionType(models.TextChoices):
-        GLOBAL = "global", _("Global - Tout le monde")
-        DEPARTMENT = "department", _("Département - Limité à certains services")
-        SPECIFIC = "specific", _("Spécifique - Personnes précises")
     
     document = models.ForeignKey(
-        Document, 
-        on_delete=models.CASCADE, 
-        related_name="permissions",
+        Document, on_delete=models.CASCADE,
+        related_name="access_policies",
         verbose_name=_("Document")
     )
-    # Stocke les types sélectionnés sous forme de chaîne (ex: "global,department")
-    permission_types = models.CharField(
-        max_length=100,
-        blank=True,
-        default='',
-        verbose_name=_("Types de diffusion")
+    created_by = models.ForeignKey(
+        User, on_delete=models.CASCADE,
+        related_name="created_access_policies",
+        verbose_name=_("Créé par")
     )
-    departments = models.ManyToManyField(
-        Department,  # Utilisez Department au lieu de Group
-        blank=True, 
-        related_name="documents_allowed",
-        verbose_name=_("Départements concernés")
+
+    # ── Cibles d'accès (au moins une doit être remplie) ──
+    is_global = models.BooleanField(
+        default=False, 
+        verbose_name=_("Accès global (toute la structure)")
     )
-    users = models.ManyToManyField(
-        'authentification.User', 
-        blank=True, 
-        related_name="documents_shared",
-        verbose_name=_("Utilisateurs concernés")
+    target_department = models.ForeignKey(
+        Department, on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name="document_policies",
+        verbose_name=_("Département cible")
     )
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Créé le"))
-    updated_at = models.DateTimeField(auto_now=True, verbose_name=_("Modifié le"))
+    target_user = models.ForeignKey(
+        User, on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name="individual_document_policies",
+        verbose_name=_("Utilisateur cible")
+    )
+
+    # ── Droits accordés ──
+    can_view = models.BooleanField(default=True, verbose_name=_("Peut visualiser"))
+    can_download = models.BooleanField(default=False, verbose_name=_("Peut télécharger en local"))
+    can_edit = models.BooleanField(default=False, verbose_name=_("Peut modifier (upload version)"))
     
+    # ── Partage par lien (optionnel) ──
+    share_token = models.UUIDField(
+        default=uuid.uuid4, editable=False, unique=True,
+        null=True, blank=True,
+        verbose_name=_("Token pour lien externe")
+    )
+    expires_at = models.DateTimeField(
+        null=True, blank=True,
+        verbose_name=_("Date d'expiration du lien")
+    )
+    
+    # ── État ──
+    is_active = models.BooleanField(default=True, verbose_name=_("Politique active"))
+    
+    # ── Timestamps ──
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
     class Meta:
-        verbose_name = _("Permission de document")
-        verbose_name_plural = _("Permissions de documents")
+        verbose_name = _("Politique d'accès")
+        verbose_name_plural = _("Politiques d'accès")
         ordering = ['-created_at']
-    
+        # Empêcher les doublons de politiques pour un même triplet (doc, user, dept)
+        unique_together = [
+            ('document', 'target_user'),
+            ('document', 'target_department'),
+        ]
+
     def __str__(self):
-        return f"{self.document.title} - {self.permission_types}"
-    
-    def has_global(self):
-        return 'global' in self.permission_types
-    
-    def has_department(self):
-        return 'department' in self.permission_types
-    
-    def has_specific(self):
-        return 'specific' in self.permission_types
+        if self.is_global:
+            target = "Toute la structure"
+        elif self.target_user:
+            target = str(self.target_user)
+        elif self.target_department:
+            target = str(self.target_department)
+        else:
+            target = f"Lien: {self.share_token}"
+        return f"{self.document.title} → {target} ({'Actif' if self.is_active else 'Inactif'})"
+
+    def is_expired(self):
+        if not self.expires_at:
+            return False
+        return timezone.now() > self.expires_at
 
 
 # =============================================================
 # CLÉ DE CHIFFREMENT DE DOCUMENT
 # =============================================================
-class DocumentEncryptionKey(models.Model):
+# documents/models.py (suite)
+
+class DocumentCryptoMeta(models.Model):
     """
-    Stocke les clés de chiffrement pour chaque document
-    (À chiffrer avec la clé publique RSA en production)
+    🔐 Métadonnées de chiffrement.
+    Ne stocke JAMAIS la clé en clair. Stocke la clé chiffrée (Wrapped DEK).
     """
     document = models.OneToOneField(
-        Document, 
-        on_delete=models.CASCADE, 
-        related_name="encryption_key",
-        verbose_name=_("Document")
+        Document, on_delete=models.CASCADE,
+        related_name="crypto_meta",
+        verbose_name=_("Document lié")
     )
-    encryption_key = models.TextField(verbose_name=_("Clé de chiffrement (JWK)"))
-    encryption_iv = models.TextField(verbose_name=_("Vecteur d'initialisation"))
-    algorithm = models.CharField(max_length=50, default='AES-256-GCM', verbose_name=_("Algorithme"))
+    
+    # La Data Encryption Key (DEK) est chiffrée par une Master Key (dans settings)
+    # C'est un texte base64.
+    wrapped_dek = models.TextField(verbose_name=_("Clé de données chiffrée (Wrapped DEK)"))
+    
+    # Vecteur d'initialisation (GCM nécessite 12 octets, base64)
+    iv = models.TextField(verbose_name=_("Vecteur d'initialisation (IV)"))
+    
+    # Tag d'authentification (GCM) - pour vérifier l'intégrité du chiffrement
+    auth_tag = models.TextField(verbose_name=_("Tag d'authentification"))
+    
+    # Identifiant de la Master Key utilisée (pour la rotation future)
+    master_key_id = models.CharField(
+        max_length=50, default="v1", 
+        verbose_name=_("ID de la clé maître")
+    )
+    
+    algorithm = models.CharField(
+        max_length=50, default="AES-256-GCM", 
+        verbose_name=_("Algorithme")
+    )
+    
     created_at = models.DateTimeField(auto_now_add=True)
-    
+    updated_at = models.DateTimeField(auto_now=True)
+
     class Meta:
-        verbose_name = _("Clé de chiffrement")
-        verbose_name_plural = _("Clés de chiffrement")
-    
+        verbose_name = _("Métadonnées de chiffrement")
+        verbose_name_plural = _("Métadonnées de chiffrement")
+
     def __str__(self):
-        return f"Clé pour {self.document.title}"
+        return f"CryptoMeta for {self.document.title}"

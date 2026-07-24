@@ -1,6 +1,8 @@
 import uuid
+from django.utils.text import slugify
 from django.db import models
 from django.utils import timezone
+import pyotp
 from django.utils.translation import gettext_lazy as _
 from django.core.validators import RegexValidator
 from django.contrib.auth.models import AbstractUser, BaseUserManager, Group, Permission
@@ -140,6 +142,16 @@ class User(AbstractUser):
     @property
     def is_admin_user(self):
         return self.role == self.Role.ADMIN or self.is_staff
+
+    def get_or_create_mfa_secret(self):
+        if not self.mfa_secret:
+            self.mfa_secret = pyotp.random_base32()
+            self.save()
+        return self.mfa_secret
+
+    def verify_mfa_code(self, code):
+        totp = pyotp.TOTP(self.mfa_secret)
+        return totp.verify(code)
  
  
 # =============================================================
@@ -211,4 +223,81 @@ class LoginAttempt(models.Model):
     def __str__(self):
         status = "✓" if self.success else "✗"
         return f"[{status}] {self.email} — {self.ip_address} — {self.created_at:%d/%m/%Y %H:%M}"
- 
+
+# =============================================================
+# DÉPARTEMENT
+# =============================================================
+class Department(models.Model):
+    name = models.CharField(max_length=100, unique=True, verbose_name=_("Nom"))
+    code = models.CharField(max_length=20, unique=True, blank=True, verbose_name=_("Code"))
+    description = models.TextField(blank=True, null=True, verbose_name=_("Description"))
+    head = models.ForeignKey(
+        User, 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True,
+        related_name="departments_managed",
+        verbose_name=_("Responsable")
+    )
+    parent = models.ForeignKey(
+        'self', 
+        on_delete=models.CASCADE, 
+        null=True, 
+        blank=True,
+        related_name="children",
+        verbose_name=_("Département parent")
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    
+    class Meta:
+        verbose_name = _("Département")
+        verbose_name_plural = _("Départements")
+        ordering = ['name']
+    
+    def __str__(self):
+        return self.name
+    
+    def save(self, *args, **kwargs):
+        if not self.code:
+            self.code = slugify(self.name).upper()[:20]
+        super().save(*args, **kwargs)
+
+
+# =============================================================
+# UTILISATEUR - DÉPARTEMENT
+# =============================================================
+class UserDepartment(models.Model):
+
+    class Role(models.TextChoices):
+        MEMBER = "member", _("Membre")
+        MANAGER = "manager", _("Manager")
+        DIRECTOR = "director", _("Directeur")
+    
+    user = models.ForeignKey(
+        User, 
+        on_delete=models.CASCADE,
+        related_name="departments",
+        verbose_name=_("Utilisateur")
+    )
+    department = models.ForeignKey(
+        Department, 
+        on_delete=models.CASCADE,
+        related_name="members",
+        verbose_name=_("Département")
+    )
+    role = models.CharField(
+        max_length=10, 
+        choices=Role.choices,
+        default=Role.MEMBER,
+        verbose_name=_("Rôle")
+    )
+    joined_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Date d'arrivée"))
+    
+    class Meta:
+        verbose_name = _("Département utilisateur")
+        verbose_name_plural = _("Départements utilisateurs")
+        unique_together = ('user', 'department')
+    
+    def __str__(self):
+        return f"{self.user.full_name} - {self.department.name} ({self.get_role_display()})"

@@ -3,6 +3,10 @@ from django.shortcuts import render
 # Create your views here.
 import random
 import string
+import pyotp
+import qrcode
+from io import BytesIO
+import base64   
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
@@ -79,44 +83,120 @@ def log_activity(user, action, request=None, description='', document=None):
 
 def generate_otp(length=6):
     """Génère un code OTP numérique aléatoire."""
+    import random
+    import string
     return ''.join(random.choices(string.digits, k=length))
 
 
+def get_or_create_otp_secret(user):
+    """Récupère ou génère un secret TOTP pour l'utilisateur."""
+    if user.mfa_secret:
+        return user.mfa_secret
+    secret = pyotp.random_base32()
+    user.mfa_secret = secret
+    user.save(update_fields=['mfa_secret'])
+    return secret
+
+
+def verify_totp_code(user, code):
+    """Vérifie un code TOTP pour l'utilisateur."""
+    if not user.mfa_secret:
+        return False
+    totp = pyotp.TOTP(user.mfa_secret)
+    return totp.verify(code)
+
+
+def generate_qr_code(user):
+    """Génère un QR code pour l'activation de la 2FA."""
+    secret = get_or_create_otp_secret(user)
+    totp = pyotp.TOTP(secret)
+    uri = totp.provisioning_uri(user.email, issuer_name="SecuriShare")
+    
+    qr = qrcode.make(uri)
+    buffered = BytesIO()
+    qr.save(buffered, format="PNG")
+    qr_base64 = base64.b64encode(buffered.getvalue()).decode()
+    
+    return qr_base64, secret
+
+
 # ════════════════════════════════════════════════════════
-# VUE 1 — CONNEXION
+# VUE 1 — CONNEXION (avec gestion 2FA)
 # ════════════════════════════════════════════════════════
 
 @never_cache
 @require_http_methods(["GET", "POST"])
 def login_view(request):
     """
-    Connexion par email + mot de passe.
-
-    Sécurités :
-      - USERNAME_FIELD = 'email' → authenticate(username=email)
-      - Protection brute-force : 5 échecs = blocage 15 min
-      - Compte désactivé (statut=False) = refus
-      - Traçage complet via LoginAttempt + ActivityLog
-      - "Se souvenir" : session 30 jours vs fermeture navigateur
-      - Redirection propre vers ?next=
+    Connexion par email + mot de passe + 2FA (TOTP).
     """
     if request.user.is_authenticated:
         return redirect('dashboard')
 
     context = {}
 
+    # ── Vérification si on vient de la phase 2FA ──────────────
+    if request.session.get('2fa_pending_user_id') and request.method == 'GET':
+        user_id = request.session.get('2fa_pending_user_id')
+        try:
+            user = User.objects.get(id=user_id)
+            return render(request, 'login_2fa.html', {
+                'user': user,
+                'email': user.email,
+                'show_2fa': True
+            })
+        except User.DoesNotExist:
+            request.session.pop('2fa_pending_user_id', None)
+
     if request.method == 'POST':
-        email    = request.POST.get('email', '').strip().lower()
+        # ── Validation 2FA ──────────────────────────────────────
+        if request.POST.get('2fa_code') and request.session.get('2fa_pending_user_id'):
+            user_id = request.session.get('2fa_pending_user_id')
+            try:
+                user = User.objects.get(id=user_id)
+                code = request.POST.get('2fa_code', '').strip()
+                
+                if verify_totp_code(user, code):
+                    login(request, user)
+                    request.session.pop('2fa_pending_user_id', None)
+                    remember = request.session.get('2fa_remember', False)
+                    request.session.set_expiry(60 * 60 * 24 * 30 if remember else 0)
+
+                    log_attempt(request, user.email, success=True, user=user)
+                    log_activity(
+                        user, ActivityLog.Action.LOGIN, request,
+                        description=f'Connexion 2FA réussie depuis {get_client_ip(request)}'
+                    )
+
+                    messages.success(request, f'Bienvenue, {user.full_name} !')
+                    next_url = request.GET.get('next') or 'dashboard'
+                    if 'settings' in next_url or next_url == 'settings':
+                        next_url = 'dashboard'
+                    return redirect(next_url)
+                else:
+                    messages.error(request, 'Code d\'authentification invalide. Veuillez réessayer.')
+                    return render(request, 'login_2fa.html', {
+                        'user': user,
+                        'email': user.email,
+                        'show_2fa': True
+                    })
+            except User.DoesNotExist:
+                request.session.pop('2fa_pending_user_id', None)
+                messages.error(request, 'Session expirée. Veuillez vous reconnecter.')
+                return redirect('login')
+
+        # ── Phase 1 : Authentification classique ──────────────
+        email = request.POST.get('email', '').strip().lower()
         password = request.POST.get('password', '')
         remember = request.POST.get('remember', False)
-        ip       = get_client_ip(request)
+        ip = get_client_ip(request)
 
         context['email'] = email
 
         # ── Validation des champs ──────────────────────────────
         if not email or not password:
             messages.error(request, 'Veuillez renseigner votre email et votre mot de passe.')
-            return render(request, 'home.html', context)
+            return render(request, 'login.html', context)
 
         # ── Protection brute-force ─────────────────────────────
         if is_brute_force(email, ip):
@@ -127,13 +207,12 @@ def login_view(request):
                 'Réessayez dans 15 minutes.'
             )
             context['blocked'] = True
-            return render(request, 'home.html', context)
+            return render(request, 'login.html', context)
 
         # ── Authentification ────────────────────────────────────
         user = authenticate(request, username=email, password=password)
 
         if user is not None:
-
             # Compte désactivé
             if not user.statut:
                 log_attempt(request, email, success=False, user=user)
@@ -143,12 +222,20 @@ def login_view(request):
                 )
                 return render(request, 'login.html', context)
 
-            # ✅ Connexion réussie
-            login(request, user)
+            # ── Vérification 2FA ──────────────────────────────
+            if user.mfa_enabled and user.mfa_secret:
+                request.session['2fa_pending_user_id'] = user.id
+                request.session['2fa_remember'] = remember
+                messages.info(request, f'Bonjour {user.full_name}, veuillez saisir votre code d\'authentification.')
+                return render(request, 'login_2fa.html', {
+                    'user': user,
+                    'email': user.email,
+                    'show_2fa': True
+                })
 
-            request.session.set_expiry(
-                60 * 60 * 24 * 30 if remember else 0
-            )
+            # ✅ Pas de 2FA → connexion directe
+            login(request, user)
+            request.session.set_expiry(60 * 60 * 24 * 30 if remember else 0)
 
             log_attempt(request, email, success=True, user=user)
             log_activity(
@@ -158,10 +245,13 @@ def login_view(request):
 
             messages.success(request, f'Bienvenue, {user.full_name} !')
             next_url = request.GET.get('next') or 'dashboard'
+            # ⚠️ Ignorer la redirection vers settings
+            if 'settings' in next_url or next_url == 'settings':
+                next_url = 'dashboard'
             return redirect(next_url)
 
         else:
-            # ❌ Échec — on cherche l'user pour lier le log
+            # ❌ Échec
             try:
                 failed_user = User.objects.get(email=email)
             except User.DoesNotExist:
@@ -186,7 +276,82 @@ def login_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 2 — DÉCONNEXION
+# VUE 2 — ACTIVATION 2FA (pour les utilisateurs)
+# ════════════════════════════════════════════════════════
+
+@login_required
+def setup_2fa_view(request):
+    """
+    Vue d'activation de la 2FA pour l'utilisateur connecté.
+    Affiche un QR code à scanner avec Google Authenticator.
+    """
+    user = request.user
+    
+    # Si déjà activé, rediriger vers le profil
+    if user.mfa_enabled:
+        messages.info(request, 'La double authentification est déjà activée sur votre compte.')
+        return redirect('dashboard')
+    
+    # Générer un secret et le QR code
+    qr_base64, secret = generate_qr_code(user)
+    
+    if request.method == 'POST':
+        code = request.POST.get('code', '').strip()
+        
+        if not code:
+            messages.error(request, 'Veuillez saisir le code à 6 chiffres.')
+            return render(request, 'setup_2fa.html', {
+                'qr_code': qr_base64,
+                'secret': secret
+            })
+        
+        # Vérifier le code
+        if verify_totp_code(user, code):
+            # ✅ Activer la 2FA
+            user.mfa_enabled = True
+            user.save(update_fields=['mfa_enabled'])
+            
+            messages.success(request, 'Double authentification activée avec succès !')
+            return redirect('dashboard')
+        else:
+            messages.error(request, 'Code invalide. Veuillez réessayer.')
+    
+    return render(request, 'setup_2fa.html', {
+        'qr_code': qr_base64,
+        'secret': secret
+    })
+
+
+# ════════════════════════════════════════════════════════
+# VUE 3 — DÉSACTIVATION 2FA
+# ════════════════════════════════════════════════════════
+
+@login_required
+@require_http_methods(["POST"])
+def disable_2fa_view(request):
+    """
+    Désactiver la 2FA pour l'utilisateur connecté.
+    Nécessite la confirmation du mot de passe.
+    """
+    user = request.user
+    
+    # Vérification du mot de passe
+    password = request.POST.get('password', '')
+    if not user.check_password(password):
+        messages.error(request, 'Mot de passe incorrect.')
+        return redirect('settings')
+    
+    # Désactiver la 2FA
+    user.mfa_enabled = False
+    user.mfa_secret = None  # Optionnel : supprimer le secret
+    user.save(update_fields=['mfa_enabled', 'mfa_secret'])
+    
+    messages.success(request, 'Double authentification désactivée avec succès.')
+    return redirect('settings')
+
+
+# ════════════════════════════════════════════════════════
+# VUE 4 — DÉCONNEXION
 # ════════════════════════════════════════════════════════
 
 @require_http_methods(["GET", "POST"])
@@ -207,7 +372,7 @@ def logout_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 3 — MOT DE PASSE OUBLIÉ (étape 1 : email)
+# VUE 5 — MOT DE PASSE OUBLIÉ (étape 1 : email)
 # ════════════════════════════════════════════════════════
 
 @never_cache

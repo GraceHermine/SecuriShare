@@ -5,7 +5,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
 from .models import (
-    User, PasswordResetCode, LoginAttempt,
+    Department, User, PasswordResetCode, LoginAttempt, UserDepartment,
     # Document, DocumentShare, DocumentVersion,
     # ActivityLog, Notification, AccessRequest, SupportTicket
 )
@@ -50,6 +50,17 @@ class LoginAttemptAdmin(admin.ModelAdmin):
     list_filter   = ('success',)
     search_fields = ('email', 'ip_address')
     readonly_fields = ('created_at',)
+
+
+@admin.register(Department)
+class DepartmentAdmin(admin.ModelAdmin):
+    list_display = ('name', 'code', 'head', 'created_at')
+    search_fields = ('name', 'code')
+
+@admin.register(UserDepartment)
+class UserDepartmentAdmin(admin.ModelAdmin):
+    list_display = ('user', 'department', 'role', 'joined_at')
+    list_filter = ('department', 'role')
 
 
 # @admin.register(Document)
