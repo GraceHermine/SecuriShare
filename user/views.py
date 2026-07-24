@@ -25,6 +25,8 @@ from Cryptodome.Cipher import AES
 from cryptography.fernet import Fernet
 from django.contrib.auth.models import Group
 from django.shortcuts import get_object_or_404
+
+from .notification_utils import send_document_notification
 from .crypto_utils import encrypt_file_content
 from .permissions import user_can_access_document
 from authentification.views import get_client_ip
@@ -728,6 +730,7 @@ def create_document_view(request):
         
         # ── Création des politiques d'accès (DocumentAccessPolicy) ──
         # Pour chaque type de diffusion sélectionné, on crée une ou plusieurs politiques
+        recipients = set()  # pour stocker tous les destinataires uniques
         policies_created = []
         
         # 1) Diffusion GLOBALE
@@ -743,6 +746,9 @@ def create_document_view(request):
                 expires_at=None  # pas d'expiration
             )
             policies_created.append('global')
+            # Tous les utilisateurs sauf l'émetteur
+            all_users = User.objects.exclude(id=request.user.id)
+            recipients.update(all_users)
         
         # 2) Diffusion par DÉPARTEMENT
         if 'department' in permission_types:
@@ -762,6 +768,11 @@ def create_document_view(request):
                         expires_at=None
                     )
                 policies_created.append(f'départements ({departments.count()})')
+                # Utilisateurs des départements (sauf l'émetteur)
+                dept_users = User.objects.filter(
+                    departments__department__in=departments
+                ).exclude(id=request.user.id)
+                recipients.update(dept_users)
             else:
                 messages.warning(request, "Vous avez sélectionné 'Département' mais aucun département choisi. Aucune politique créée pour ce type.")
         
@@ -783,8 +794,14 @@ def create_document_view(request):
                         expires_at=None
                     )
                 policies_created.append(f'utilisateurs ({users.count()})')
+                # On ajoute directement les utilisateurs sélectionnés (sauf l'émetteur)
+                recipients.update(users.exclude(id=request.user.id))
             else:
                 messages.warning(request, "Vous avez sélectionné 'Spécifique' mais aucun utilisateur choisi. Aucune politique créée pour ce type.")
+
+        # ── Envoyer les notifications ──────────────────────────────
+        if recipients:
+            send_document_notification(document, recipients, request.user, action='créé')
         
         # ── Journalisation ──────────────────────────────────────────
         ActivityLog.objects.create(
@@ -1613,3 +1630,60 @@ def export_audit_logs(request):
         ])
     
     return response
+
+@login_required
+def notifications_view(request):
+    """Page listant toutes les notifications de l'utilisateur."""
+    user = request.user
+    notifications = Notification.objects.filter(user=user).order_by('-created_at')
+
+    # Marquer toutes comme lues
+    if request.GET.get('mark_read'):
+        notifications.update(is_read=True)
+        messages.success(request, "Toutes les notifications ont été marquées comme lues.")
+        return redirect('notifications')
+
+    paginator = Paginator(notifications, 20)
+    page = request.GET.get('page')
+    page_obj = paginator.get_page(page)
+
+    context = {
+        'page_obj': page_obj,
+        'notifications': page_obj,
+    }
+    return render(request, 'notifications.html', context)
+
+
+@login_required
+def get_notifications_api(request):
+    """API pour le widget de notifications (5 dernières)."""
+    user = request.user
+    notifications = Notification.objects.filter(user=user).order_by('-created_at')[:5]
+    data = []
+    for n in notifications:
+        data.append({
+            'id': n.id,
+            'title': n.title,
+            'message': n.message,
+            'type': n.type,
+            'is_read': n.is_read,
+            'created_at': n.created_at.strftime('%d/%m/%Y %H:%M'),
+        })
+    unread_count = Notification.objects.filter(user=user, is_read=False).count()
+    return JsonResponse({
+        'notifications': data,
+        'unread_count': unread_count
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def mark_notification_read(request):
+    notification_id = request.POST.get('id')
+    try:
+        notification = Notification.objects.get(id=notification_id, user=request.user)
+        notification.is_read = True
+        notification.save()
+    except Notification.DoesNotExist:
+        pass
+    return redirect('notifications')  # ou redirect(request.META.get('HTTP_REFERER', 'notifications'))

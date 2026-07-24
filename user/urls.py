@@ -10,6 +10,9 @@ urlpatterns = [
     path('settings/', views.settings_view, name='settings'),
 
     path('admin/approve-requests/', views.admin_approve_requests, name='admin_approve_requests'),
+    path('notifications/', views.notifications_view, name='notifications'),
+    path('api/notifications/', views.get_notifications_api, name='api_notifications'),
+    path('api/notification/read/', views.mark_notification_read, name='api_notification_read'),
 
     # ── Endpoints avec SLUG  ───────────────────
     path('api/upload/', views.upload_document, name='api_upload'),

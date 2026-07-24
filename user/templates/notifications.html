@@ -1,0 +1,429 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Notifications{% endblock %}
+
+{% block extra_css %}
+<style>
+    /* Page header */
+    .page-header {
+        margin-bottom: 30px;
+    }
+    .page-header h1 {
+        color: white;
+        font-weight: 700;
+        font-size: 2rem;
+        margin-bottom: 5px;
+    }
+    .page-header p {
+        color: rgba(255, 255, 255, 0.7);
+        font-size: 0.9rem;
+    }
+
+    .notifications-container {
+        max-width: 900px;
+        margin: 0 auto;
+    }
+
+    /* Toolbar */
+    .notif-toolbar {
+        background: white;
+        border-radius: 16px;
+        padding: 16px 24px;
+        margin-bottom: 25px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+    }
+    .notif-toolbar .count {
+        color: #64748b;
+        font-size: 0.9rem;
+        font-weight: 500;
+    }
+    .notif-toolbar .count strong {
+        color: #1e293b;
+    }
+    .mark-all-btn {
+        background: none;
+        border: none;
+        color: #4f46e5;
+        font-weight: 600;
+        font-size: 0.85rem;
+        cursor: pointer;
+        padding: 8px 16px;
+        border-radius: 8px;
+        transition: all 0.2s;
+        text-decoration: none;
+    }
+    .mark-all-btn:hover {
+        background: #eef2ff;
+        text-decoration: none;
+    }
+
+    /* Notification item */
+    .notif-item {
+        background: white;
+        border-radius: 16px;
+        padding: 18px 24px;
+        margin-bottom: 12px;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        transition: all 0.25s ease;
+        border: 1px solid #f1f5f9;
+        position: relative;
+    }
+    .notif-item:hover {
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+        transform: translateY(-1px);
+    }
+    .notif-item.unread {
+        border-left: 4px solid #4f46e5;
+        background: #fafbff;
+    }
+    .notif-item.unread::before {
+        content: '●';
+        position: absolute;
+        top: 18px;
+        right: 20px;
+        color: #4f46e5;
+        font-size: 10px;
+    }
+
+    /* Icône */
+    .notif-item .icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        font-size: 1.1rem;
+    }
+    .notif-item .icon.info {
+        background: #dbeafe;
+        color: #1e40af;
+    }
+    .notif-item .icon.success {
+        background: #d1fae5;
+        color: #065f46;
+    }
+    .notif-item .icon.warning {
+        background: #fed7aa;
+        color: #92400e;
+    }
+    .notif-item .icon.danger {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+
+    /* Contenu */
+    .notif-item .content {
+        flex: 1;
+        min-width: 0;
+    }
+    .notif-item .content .title {
+        font-weight: 600;
+        font-size: 1rem;
+        color: #1e293b;
+    }
+    .notif-item .content .message {
+        color: #475569;
+        font-size: 0.9rem;
+        margin-top: 4px;
+        line-height: 1.5;
+        word-wrap: break-word;
+    }
+    .notif-item .content .time {
+        color: #94a3b8;
+        font-size: 0.75rem;
+        margin-top: 6px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .notif-item .content .time i {
+        font-size: 0.7rem;
+    }
+
+    /* Actions */
+    .notif-item .actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-shrink: 0;
+        margin-left: 8px;
+    }
+    .notif-item .actions button {
+        background: none;
+        border: none;
+        color: #94a3b8;
+        cursor: pointer;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: all 0.2s;
+        font-size: 0.85rem;
+    }
+    .notif-item .actions button:hover {
+        background: #f1f5f9;
+        color: #4f46e5;
+    }
+
+    /* Empty state */
+    .empty-state {
+        background: white;
+        border-radius: 16px;
+        padding: 50px 30px;
+        text-align: center;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+        border: 1px solid #f1f5f9;
+    }
+    .empty-state i {
+        font-size: 3.5rem;
+        color: #cbd5e1;
+        margin-bottom: 18px;
+    }
+    .empty-state h4 {
+        color: #1e293b;
+        font-weight: 600;
+        margin-bottom: 6px;
+    }
+    .empty-state p {
+        color: #94a3b8;
+        margin: 0;
+        font-size: 0.95rem;
+    }
+
+    /* Pagination */
+    .pagination-wrapper {
+        margin-top: 25px;
+        display: flex;
+        justify-content: center;
+    }
+    .pagination {
+        display: flex;
+        gap: 6px;
+        background: white;
+        padding: 8px 16px;
+        border-radius: 12px;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+        border: 1px solid #f1f5f9;
+    }
+    .pagination a, .pagination span {
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-size: 0.85rem;
+        font-weight: 500;
+        text-decoration: none;
+        transition: all 0.2s;
+        color: #475569;
+    }
+    .pagination a:hover {
+        background: #eef2ff;
+        color: #4f46e5;
+    }
+    .pagination .current {
+        background: #4f46e5;
+        color: white;
+    }
+    .pagination .disabled {
+        color: #cbd5e1;
+        pointer-events: none;
+    }
+
+    /* Responsive */
+    @media (max-width: 640px) {
+        .notif-toolbar {
+            flex-direction: column;
+            align-items: stretch;
+            text-align: center;
+        }
+        .notif-item {
+            flex-wrap: wrap;
+            padding: 16px;
+        }
+        .notif-item .actions {
+            margin-left: 0;
+            width: 100%;
+            justify-content: flex-end;
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px solid #f1f5f9;
+        }
+        .notif-item .icon {
+            width: 36px;
+            height: 36px;
+            font-size: 0.9rem;
+        }
+        .notif-item.unread::before {
+            top: 14px;
+            right: 14px;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="page-header">
+    <h1>Notifications</h1>
+    <p>Consultez toutes les alertes et informations de votre compte</p>
+</div>
+
+<div class="notifications-container">
+    <!-- Toolbar -->
+    <div class="notif-toolbar">
+        <span class="count">
+            <strong>{{ page_obj.paginator.count }}</strong> notification(s) au total
+            {% if unread_notifications_count > 0 %}
+                · <span style="color: #4f46e5; font-weight: 600;">{{ unread_notifications_count }} non lue(s)</span>
+            {% endif %}
+        </span>
+        {% if page_obj.paginator.count > 0 %}
+            <a href="?mark_read=1" class="mark-all-btn" onclick="return confirm('Marquer toutes les notifications comme lues ?')">
+                <i class="fas fa-check-double"></i> Tout marquer comme lu
+            </a>
+        {% endif %}
+    </div>
+
+    <!-- Liste -->
+    {% if page_obj %}
+        {% for notif in page_obj %}
+        <div class="notif-item {% if not notif.is_read %}unread{% endif %}">
+            <div class="icon {{ notif.type }}">
+                <i class="fas 
+                    {% if notif.type == 'info' %}fa-info-circle
+                    {% elif notif.type == 'success' %}fa-check-circle
+                    {% elif notif.type == 'warning' %}fa-exclamation-triangle
+                    {% else %}fa-times-circle{% endif %}
+                "></i>
+            </div>
+            <div class="content">
+                <div class="title">{{ notif.title }}</div>
+                <div class="message">{{ notif.message }}</div>
+                <div class="time">
+                    <i class="far fa-clock"></i>
+                    {{ notif.created_at|date:"d/m/Y à H:i" }}
+                </div>
+            </div>
+            <div class="actions">
+                {% if not notif.is_read %}
+                <form method="POST" action="{% url 'api_notification_read' %}" style="display: inline;">
+                    {% csrf_token %}
+                    <input type="hidden" name="id" value="{{ notif.id }}">
+                    <button type="submit" title="Marquer comme lue">
+                        <i class="fas fa-check"></i>
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <div class="empty-state">
+            <i class="fas fa-bell-slash"></i>
+            <h4>Aucune notification</h4>
+            <p>Vous n'avez pas encore reçu de notifications. Revenez plus tard !</p>
+        </div>
+    {% endif %}
+
+    <!-- Pagination -->
+    {% if page_obj.has_other_pages %}
+    <div class="pagination-wrapper">
+        <div class="pagination">
+            {% if page_obj.has_previous %}
+                <a href="?page={{ page_obj.previous_page_number }}"><i class="fas fa-chevron-left"></i></a>
+            {% else %}
+                <span class="disabled"><i class="fas fa-chevron-left"></i></span>
+            {% endif %}
+
+            {% for num in page_obj.paginator.page_range %}
+                {% if page_obj.number == num %}
+                    <span class="current">{{ num }}</span>
+                {% elif num > page_obj.number|add:'-3' and num < page_obj.number|add:'3' %}
+                    <a href="?page={{ num }}">{{ num }}</a>
+                {% endif %}
+            {% endfor %}
+
+            {% if page_obj.has_next %}
+                <a href="?page={{ page_obj.next_page_number }}"><i class="fas fa-chevron-right"></i></a>
+            {% else %}
+                <span class="disabled"><i class="fas fa-chevron-right"></i></span>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// Gestion des clics sur "Marquer comme lu" via AJAX pour éviter le rechargement
+document.querySelectorAll('.notif-item form').forEach(form => {
+    form.addEventListener('submit', function(e) {
+        e.preventDefault();
+        const btn = this.querySelector('button');
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+        btn.disabled = true;
+
+        fetch(this.action, {
+            method: 'POST',
+            body: new FormData(this),
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value
+            }
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                const item = this.closest('.notif-item');
+                item.classList.remove('unread');
+                const actions = item.querySelector('.actions');
+                if (actions) actions.innerHTML = '';
+                // Mettre à jour le compteur
+                const countEl = document.querySelector('.notif-toolbar .count');
+                const unreadSpan = countEl.querySelector('span[style]');
+                if (unreadSpan) {
+                    const match = unreadSpan.textContent.match(/\d+/);
+                    if (match) {
+                        const val = parseInt(match[0]) - 1;
+                        if (val > 0) {
+                            unreadSpan.textContent = `${val} non lue(s)`;
+                        } else {
+                            unreadSpan.remove();
+                        }
+                    }
+                }
+                // Mettre à jour le badge global
+                const badge = document.getElementById('unreadBadge');
+                if (badge) {
+                    const current = parseInt(badge.textContent) || 0;
+                    const newVal = Math.max(0, current - 1);
+                    badge.textContent = newVal;
+                    if (newVal === 0) badge.style.display = 'none';
+                }
+            } else {
+                alert('Erreur lors du marquage');
+            }
+        })
+        .catch(() => {
+            alert('Une erreur est survenue');
+        })
+        .finally(() => {
+            btn.innerHTML = originalHtml;
+            btn.disabled = false;
+        });
+    });
+});
+</script>
+{% endblock %}
