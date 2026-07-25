@@ -171,6 +171,7 @@ class ActivityLog(models.Model):
         related_name="activity_logs",
         verbose_name=_("Document concerné")
     )
+    user_agent = models.TextField(null=True, blank=True, default=None)  # ajouter cette ligne
     ip_address = models.GenericIPAddressField(null=True, blank=True, verbose_name=_("IP"))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Date"))
  

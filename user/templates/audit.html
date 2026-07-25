@@ -1,0 +1,375 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+{% load audit_filters %}
+
+{% block title %}SIEM - Audits de sécurité{% endblock %}
+
+{% block extra_css %}
+<style>
+    /* Styles pour le tableau de bord SIEM */
+    .audit-stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 15px;
+        margin-bottom: 25px;
+    }
+    .stat-card {
+        background: white;
+        border-radius: 12px;
+        padding: 15px 20px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+        transition: 0.2s;
+    }
+    .stat-card:hover { transform: translateY(-3px); }
+    .stat-card .number { font-size: 2rem; font-weight: 700; color: #1e293b; }
+    .stat-card .label { color: #64748b; font-size: 0.85rem; }
+    .stat-card .icon { float: right; font-size: 2.5rem; opacity: 0.2; }
+    .stat-card.danger .number { color: #ef4444; }
+    .stat-card.warning .number { color: #f59e0b; }
+    .stat-card.info .number { color: #4f46e5; }
+
+    .filter-bar {
+        background: white;
+        border-radius: 12px;
+        padding: 15px 20px;
+        margin-bottom: 25px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        justify-content: space-between;
+    }
+    .filter-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+    }
+    .filter-group input, .filter-group select {
+        padding: 6px 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        font-size: 0.85rem;
+        background: white;
+    }
+    .filter-group input:focus, .filter-group select:focus {
+        outline: none;
+        border-color: #4f46e5;
+    }
+
+    .log-table-container {
+        background: white;
+        border-radius: 16px;
+        padding: 20px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+        overflow-x: auto;
+    }
+    .log-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+    .log-table th {
+        text-align: left;
+        padding: 10px 12px;
+        background: #f8fafc;
+        font-weight: 600;
+        font-size: 0.8rem;
+        color: #475569;
+        border-bottom: 2px solid #e2e8f0;
+    }
+    .log-table td {
+        padding: 10px 12px;
+        border-bottom: 1px solid #e2e8f0;
+        font-size: 0.85rem;
+        vertical-align: middle;
+    }
+    .log-table tr:hover {
+        background: #f8fafc;
+        cursor: pointer;
+    }
+
+    /* 🔥 Ligne d'échec en rouge léger */
+    .log-table tr.log-failure {
+        background-color: #fee2e2;
+    }
+    .log-table tr.log-failure:hover {
+        background-color: #fecaca;
+    }
+
+    .badge-action {
+        background: #e0e7ff;
+        color: #3730a3;
+        padding: 3px 10px;
+        border-radius: 12px;
+        font-size: 0.7rem;
+        display: inline-block;
+    }
+    .badge-action.danger {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+    .badge-action.success {
+        background: #d1fae5;
+        color: #065f46;
+    }
+    .badge-action.warning {
+        background: #fed7aa;
+        color: #92400e;
+    }
+
+    .btn-export {
+        background: #10b981;
+        color: white;
+        border: none;
+        padding: 8px 18px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: 0.2s;
+        text-decoration: none;
+        display: inline-block;
+    }
+    .btn-export:hover {
+        background: #059669;
+        color: white;
+    }
+
+    .pagination {
+        display: flex;
+        justify-content: center;
+        gap: 6px;
+        margin-top: 20px;
+    }
+    .page-link {
+        padding: 6px 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        text-decoration: none;
+        color: #475569;
+    }
+    .page-link.active {
+        background: #4f46e5;
+        color: white;
+        border-color: #4f46e5;
+    }
+    .page-link:hover:not(.active) {
+        background: #f1f5f9;
+    }
+
+    .refresh-btn {
+        background: #e2e8f0;
+        border: none;
+        padding: 8px 16px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: 0.2s;
+    }
+    .refresh-btn:hover {
+        background: #cbd5e1;
+    }
+
+    .alert-list {
+        max-height: 150px;
+        overflow-y: auto;
+    }
+    .alert-item {
+        background: #fee2e2;
+        border-left: 4px solid #ef4444;
+        padding: 8px 12px;
+        margin-bottom: 6px;
+        border-radius: 4px;
+        font-size: 0.85rem;
+    }
+    .alert-item.success {
+        background: #d1fae5;
+        border-left-color: #10b981;
+    }
+
+    .detail-link {
+        color: #4f46e5;
+        text-decoration: none;
+    }
+    .detail-link:hover {
+        text-decoration: underline;
+    }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="page-header">
+    <h1 style="color: white;">SIEM - Sécurité & Audits</h1>
+    <p style="color: rgba(255,255,255,0.7);">Surveillance en temps réel des événements de sécurité</p>
+</div>
+
+<!-- Statistiques -->
+<div class="audit-stats">
+    <div class="stat-card info">
+        <div class="icon"><i class="fas fa-file-alt"></i></div>
+        <div class="number">{{ total_logs }}</div>
+        <div class="label">Total des logs</div>
+    </div>
+    <div class="stat-card warning">
+        <div class="icon"><i class="fas fa-exclamation-triangle"></i></div>
+        <div class="number">{{ recent_failures }}</div>
+        <div class="label">Échecs (24h)</div>
+    </div>
+    <div class="stat-card">
+        <div class="icon"><i class="fas fa-users"></i></div>
+        <div class="number">{{ action_stats|length }}</div>
+        <div class="label">Actions distinctes</div>
+    </div>
+    <div class="stat-card">
+        <div class="icon"><i class="fas fa-clock"></i></div>
+        <div class="number">{{ page_obj.paginator.count }}</div>
+        <div class="label">Logs affichés</div>
+    </div>
+</div>
+
+<!-- Alertes SIEM -->
+<div style="background: white; border-radius: 12px; padding: 15px; margin-bottom: 25px; box-shadow: 0 4px 15px rgba(0,0,0,0.08);">
+    <h6 style="margin-bottom: 10px;">🚨 Alertes récentes</h6>
+    <div class="alert-list">
+        {% for alert in alerts %}
+        <div class="alert-item {% if alert.type == 'success' %}success{% endif %}">
+            {{ alert.message }}
+        </div>
+        {% empty %}
+        <div class="alert-item success">✅ Aucune alerte récente</div>
+        {% endfor %}
+        <small style="color: #94a3b8;">Mise à jour automatique toutes les 30 secondes</small>
+    </div>
+</div>
+
+<!-- Barre de filtres + export -->
+<div class="filter-bar">
+    <div class="filter-group">
+        <input type="text" id="filterUser" placeholder="Utilisateur" value="{{ user_filter }}">
+        <input type="text" id="filterIP" placeholder="IP" value="{{ ip_filter }}">
+        <select id="filterAction">
+            <option value="">Toutes actions</option>
+            {% for value, label in actions %}
+            <option value="{{ value }}" {% if action_filter == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        <select id="filterStatus">
+            <option value="">Statut</option>
+            <option value="success" {% if status_filter == 'success' %}selected{% endif %}>Succès</option>
+            <option value="failure" {% if status_filter == 'failure' %}selected{% endif %}>Échec</option>
+        </select>
+        <input type="date" id="filterDateFrom" value="{{ date_from }}">
+        <input type="date" id="filterDateTo" value="{{ date_to }}">
+        <button id="applyFiltersBtn" class="btn-custom" style="padding: 6px 16px; font-size: 0.85rem;"><i class="fas fa-filter"></i> Filtrer</button>
+        <button id="refreshBtn" class="refresh-btn"><i class="fas fa-sync-alt"></i></button>
+    </div>
+    <div>
+        <a href="{% url 'audit_export_csv' %}?{{ request.GET.urlencode }}" class="btn-export"><i class="fas fa-download"></i> Exporter CSV</a>
+    </div>
+</div>
+
+<!-- Tableau des logs -->
+<div class="log-table-container">
+    <table class="log-table">
+        <thead>
+            <tr>
+                <th>Date</th>
+                <th>Utilisateur</th>
+                <th>Action</th>
+                <th>Document</th>
+                <th>IP</th>
+                <th>Pays</th>
+                <th>Détail</th>
+            </tr>
+        </thead>
+        <tbody id="logTableBody">
+            {% for log in logs %}
+            {% if log.description|contains_failure %}
+            <tr onclick="window.location.href='{% url 'audit_log_detail' log.id %}'" class="log-failure">
+            {% else %}
+            <tr onclick="window.location.href='{% url 'audit_log_detail' log.id %}'">
+            {% endif %}
+                <td>{{ log.created_at|date:"d/m/Y H:i:s" }}</td>
+                <td>{{ log.user.full_name|default:"Système" }}</td>
+                <td><span class="badge-action">{{ log.get_action_display }}</span></td>
+                <td>{{ log.document.title|default:"-" }}</td>
+                <td>{{ log.ip_address|default:"-" }}</td>
+                <td>{{ log.country|default:"-" }}</td>
+                <td><a href="{% url 'audit_log_detail' log.id %}" class="detail-link"><i class="fas fa-eye"></i></a></td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="7" style="text-align:center; padding:40px;">Aucun log trouvé.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <!-- Pagination -->
+    {% if page_obj.has_other_pages %}
+    <div class="pagination">
+        {% if page_obj.has_previous %}
+        <a href="?page=1" class="page-link">«</a>
+        <a href="?page={{ page_obj.previous_page_number }}" class="page-link">‹</a>
+        {% endif %}
+        <span class="page-link active">{{ page_obj.number }}</span>
+        {% if page_obj.has_next %}
+        <a href="?page={{ page_obj.next_page_number }}" class="page-link">›</a>
+        <a href="?page={{ page_obj.paginator.num_pages }}" class="page-link">»</a>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const applyFilters = () => {
+        const params = new URLSearchParams();
+        const user = document.getElementById('filterUser').value;
+        const ip = document.getElementById('filterIP').value;
+        const action = document.getElementById('filterAction').value;
+        const status = document.getElementById('filterStatus').value;
+        const dateFrom = document.getElementById('filterDateFrom').value;
+        const dateTo = document.getElementById('filterDateTo').value;
+        if (user) params.set('user', user);
+        if (ip) params.set('ip', ip);
+        if (action) params.set('action', action);
+        if (status) params.set('status', status);
+        if (dateFrom) params.set('date_from', dateFrom);
+        if (dateTo) params.set('date_to', dateTo);
+        window.location.href = window.location.pathname + '?' + params.toString();
+    };
+
+    document.getElementById('applyFiltersBtn').addEventListener('click', applyFilters);
+
+    // Les champs "Entrée" déclenchent aussi le filtrage
+    document.querySelectorAll('#filterUser, #filterIP, #filterAction, #filterStatus, #filterDateFrom, #filterDateTo').forEach(el => {
+        el.addEventListener('keyup', (e) => {
+            if (e.key === 'Enter') applyFilters();
+        });
+    });
+
+    // Refresh via AJAX
+    document.getElementById('refreshBtn').addEventListener('click', function() {
+        fetch('{% url "audit_log_api" %}')
+            .then(response => response.json())
+            .then(data => {
+                const tbody = document.getElementById('logTableBody');
+                tbody.innerHTML = '';
+                data.logs.forEach(log => {
+                    const tr = document.createElement('tr');
+                    const isFailure = log.is_failure || false;
+                    if (isFailure) tr.className = 'log-failure';
+                    tr.onclick = () => window.location.href = `/user/audit/log/${log.id}/`;
+                    tr.innerHTML = `
+                        <td>${log.timestamp}</td>
+                        <td>${log.user}</td>
+                        <td><span class="badge-action">${log.action}</span></td>
+                        <td>${log.document}</td>
+                        <td>${log.ip}</td>
+                        <td>${log.country}</td>
+                        <td><a href="/user/audit/log/${log.id}/" class="detail-link"><i class="fas fa-eye"></i></a></td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            })
+            .catch(err => console.error(err));
+    });
+});
+</script>
+{% endblock %}

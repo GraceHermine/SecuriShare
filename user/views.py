@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+from django.db import models
 from django.urls import reverse
 from django.db import transaction
 from django.core.files.base import ContentFile
@@ -17,7 +18,7 @@ import uuid
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.views.decorators.http import require_http_methods
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Q, Count
 from django.utils import timezone
 from django.core.paginator import Paginator
 from django.http import HttpResponse
@@ -26,6 +27,7 @@ from cryptography.fernet import Fernet
 from django.contrib.auth.models import Group
 from django.shortcuts import get_object_or_404
 
+from .geoip_utils import get_ip_info
 from .notification_utils import send_document_notification
 from .crypto_utils import encrypt_file_content
 from .permissions import user_can_access_document
@@ -1779,21 +1781,247 @@ def download_backup(request, backup_name):
         response = FileResponse(open(zip_path, 'rb'))
         response['Content-Disposition'] = f'attachment; filename="{backup_name}.zip"'
         return response
-    
 
 @login_required
-def export_audit_page(request):
-    """Page d'export des journaux d'audit"""
+def audit_dashboard(request):
+    """Tableau de bord SIEM."""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+
+    logs = ActivityLog.objects.all().order_by('-created_at')
+
+    # Filtres
+    user_filter = request.GET.get('user', '')
+    ip_filter = request.GET.get('ip', '')
+    action_filter = request.GET.get('action', '')
+    status_filter = request.GET.get('status', '')
+    date_from = request.GET.get('date_from', '')
+    date_to = request.GET.get('date_to', '')
+
+    if user_filter:
+        logs = logs.filter(user__email__icontains=user_filter)
+    if ip_filter:
+        logs = logs.filter(ip_address__icontains=ip_filter)
+    if action_filter:
+        logs = logs.filter(action=action_filter)
+    if status_filter == 'success':
+        # logs où la description contient "succès" ou "réussie"
+        logs = logs.filter(description__icontains='succès') | logs.filter(description__icontains='réussie')
+    elif status_filter == 'failure':
+        # logs où la description contient "échec" ou "invalide"
+        logs = logs.filter(description__icontains='échec') | logs.filter(description__icontains='invalide')
+    if date_from:
+        logs = logs.filter(created_at__gte=date_from)
+    if date_to:
+        logs = logs.filter(created_at__lte=date_to)
+
+    paginator = Paginator(logs, 20)
+    page = request.GET.get('page', 1)
+    page_obj = paginator.get_page(page)
+
+    total_logs = ActivityLog.objects.count()
+    recent_failures = ActivityLog.objects.filter(
+        description__icontains='échec',
+        created_at__gte=timezone.now() - timedelta(hours=24)
+    ).count()
+
+    action_stats = ActivityLog.objects.values('action').annotate(count=models.Count('action')).order_by('-count')
+
+    context = {
+        'logs': page_obj,
+        'page_obj': page_obj,
+        'actions': ActivityLog.Action.choices,
+        'user_filter': user_filter,
+        'ip_filter': ip_filter,
+        'action_filter': action_filter,
+        'status_filter': status_filter,
+        'date_from': date_from,
+        'date_to': date_to,
+        'total_logs': total_logs,
+        'recent_failures': recent_failures,
+        'action_stats': action_stats,
+        'alerts': [],  # À remplir avec vos alertes SIEM
+    }
+    return render(request, 'audit.html', context)
+
+
+@login_required
+def audit_log_detail(request, log_id):
+    """Détail d'un log d'audit avec géolocalisation IP."""
     if not request.user.is_admin_user:
         messages.error(request, "Accès non autorisé")
         return redirect('dashboard')
     
-    actions = ActivityLog.Action.choices
+    log = get_object_or_404(ActivityLog, id=log_id)
+    
+    # Obtenir les infos de géolocalisation
+    geo_info = get_ip_info(log.ip_address) if log.ip_address else None
+    
+    # Vérifier s'il y a des logs similaires (même IP, même action)
+    similar_logs = ActivityLog.objects.filter(
+        ip_address=log.ip_address,
+        action=log.action,
+        created_at__gte=log.created_at - timedelta(minutes=5),
+        created_at__lte=log.created_at + timedelta(minutes=5)
+    ).exclude(id=log.id).order_by('-created_at')[:10]
     
     context = {
-        'actions': actions,
+        'log': log,
+        'geo_info': geo_info,
+        'similar_logs': similar_logs,
     }
-    return render(request, 'export_audit.html', context)
+    return render(request, 'audit_detail.html', context)
+
+
+@login_required
+def audit_log_api(request):
+    """API pour charger les logs en AJAX (utilisé pour les mises à jour en temps réel)."""
+    if not request.user.is_admin_user:
+        return JsonResponse({'error': 'Non autorisé'}, status=403)
+    
+    # On va juste retourner les 50 derniers logs
+    logs = ActivityLog.objects.all().select_related('user', 'document').order_by('-created_at')[:50]
+    data = []
+    for log in logs:
+        geo = get_ip_info(log.ip_address) if log.ip_address else None
+        data.append({
+            'id': log.id,
+            'timestamp': log.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            'user': str(log.user) if log.user else 'Système',
+            'action': log.get_action_display(),
+            'document': log.document.title if log.document else '-',
+            'ip': log.ip_address or '-',
+            'country': geo.get('country', 'N/A') if geo else 'N/A',
+            'description': log.description or '',
+        })
+    return JsonResponse({'logs': data})
+
+
+@login_required
+def audit_export_csv(request):
+    """Export des logs filtrés en CSV."""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé")
+        return redirect('dashboard')
+    
+    # Récupérer les filtres (même logique que dans audit_dashboard)
+    action_filter = request.GET.get('action', '')
+    date_from = request.GET.get('date_from', '')
+    date_to = request.GET.get('date_to', '')
+    user_filter = request.GET.get('user', '')
+    ip_filter = request.GET.get('ip', '')
+    status_filter = request.GET.get('status', '')
+    
+    logs = ActivityLog.objects.all().select_related('user', 'document').order_by('-created_at')
+    
+    if action_filter:
+        logs = logs.filter(action=action_filter)
+    if date_from:
+        logs = logs.filter(created_at__gte=date_from)
+    if date_to:
+        logs = logs.filter(created_at__lte=date_to)
+    if user_filter:
+        logs = logs.filter(Q(user__email__icontains=user_filter) | Q(user__nom__icontains=user_filter))
+    if ip_filter:
+        logs = logs.filter(ip_address__icontains=ip_filter)
+    if status_filter == 'success':
+        logs = logs.filter(description__icontains='réussie')
+    elif status_filter == 'failure':
+        logs = logs.filter(Q(description__icontains='échec') | Q(description__icontains='bloqué'))
+    
+    # Créer la réponse CSV
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = 'attachment; filename="audit_logs.csv"'
+    response.write('\ufeff')
+    
+    writer = csv.writer(response, delimiter=';')
+    writer.writerow(['Date', 'Utilisateur', 'Action', 'Document', 'IP Address', 'Pays', 'Description'])
+    
+    for log in logs[:10000]:
+        geo = get_ip_info(log.ip_address) if log.ip_address else None
+        writer.writerow([
+            log.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            str(log.user) if log.user else 'Système',
+            log.get_action_display(),
+            log.document.title if log.document else '-',
+            log.ip_address or '-',
+            geo.get('country', 'N/A') if geo else 'N/A',
+            log.description or '-'
+        ])
+    
+    return response
+
+
+# Fonction de vérification des alertes SIEM
+def check_security_alerts():
+    """
+    Fonction à appeler périodiquement (via cron ou Celery) pour détecter des attaques potentielles.
+    """
+    now = timezone.now()
+    # 1. Brute-force : plus de 5 échecs de connexion en 5 min par IP
+    time_limit = now - timedelta(minutes=5)
+    brute_force_ips = ActivityLog.objects.filter(
+        action='login',
+        created_at__gte=time_limit,
+        description__icontains='échec'
+    ).values('ip_address').annotate(count=Count('id')).filter(count__gte=5)
+    
+    for entry in brute_force_ips:
+        ip = entry['ip_address']
+        # Vérifier si une notification a déjà été envoyée pour cette IP récemment (dans les 30 min)
+        recent_notif = Notification.objects.filter(
+            title__icontains='Brute-force',
+            message__icontains=ip,
+            created_at__gte=now - timedelta(minutes=30)
+        ).exists()
+        if not recent_notif:
+            admins = User.objects.filter(is_staff=True)
+            for admin in admins:
+                Notification.objects.create(
+                    user=admin,
+                    title="🚨 Alerte brute-force détectée",
+                    message=f"L'IP {ip} a tenté de se connecter {entry['count']} fois en 5 minutes.",
+                    type=Notification.Type.DANGER
+                )
+    
+    # 2. DOS/DDOS : plus de 100 requêtes (VIEW, DOWNLOAD) en 1 min par IP
+    time_limit2 = now - timedelta(minutes=1)
+    dos_ips = ActivityLog.objects.filter(
+        action__in=['view', 'download'],
+        created_at__gte=time_limit2
+    ).values('ip_address').annotate(count=Count('id')).filter(count__gte=100)
+    
+    for entry in dos_ips:
+        ip = entry['ip_address']
+        recent_notif = Notification.objects.filter(
+            title__icontains='DOS',
+            message__icontains=ip,
+            created_at__gte=now - timedelta(minutes=30)
+        ).exists()
+        if not recent_notif:
+            admins = User.objects.filter(is_staff=True)
+            for admin in admins:
+                Notification.objects.create(
+                    user=admin,
+                    title="🚨 Alerte DOS/DDOS détectée",
+                    message=f"L'IP {ip} a effectué {entry['count']} requêtes en 1 minute.",
+                    type=Notification.Type.DANGER
+                )
+
+# @login_required
+# def export_audit_page(request):
+#     """Page d'export des journaux d'audit"""
+#     if not request.user.is_admin_user:
+#         messages.error(request, "Accès non autorisé")
+#         return redirect('dashboard')
+    
+#     actions = ActivityLog.Action.choices
+    
+#     context = {
+#         'actions': actions,
+#     }
+#     return render(request, 'export_audit.html', context)
 
 
 @login_required

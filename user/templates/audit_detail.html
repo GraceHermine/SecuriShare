@@ -1,0 +1,110 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Détail du log d'audit{% endblock %}
+
+{% block extra_css %}
+<style>
+    .detail-container { max-width: 800px; margin: 0 auto; }
+    .detail-card { background: white; border-radius: 16px; padding: 30px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); }
+    .detail-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f1f5f9; }
+    .detail-label { color: #64748b; font-weight: 500; }
+    .detail-value { font-weight: 600; color: #1e293b; word-break: break-all; }
+    .geo-section { background: #f8fafc; border-radius: 12px; padding: 15px; margin-top: 15px; }
+    .geo-section h6 { margin-bottom: 10px; }
+    .similar-logs { margin-top: 25px; }
+    .similar-logs table { width: 100%; border-collapse: collapse; }
+    .similar-logs th { text-align: left; padding: 8px; background: #f8fafc; font-size: 0.8rem; }
+    .similar-logs td { padding: 8px; border-bottom: 1px solid #e2e8f0; font-size: 0.85rem; }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="detail-container">
+    <div class="page-header">
+        <h2 style="color: white;">Détail de l'événement</h2>
+        <p style="color: rgba(255,255,255,0.7);">Informations complètes sur ce log</p>
+    </div>
+
+    <div class="detail-card">
+        <div class="detail-row">
+            <span class="detail-label">Date</span>
+            <span class="detail-value">{{ log.created_at|date:"d/m/Y H:i:s" }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Utilisateur</span>
+            <span class="detail-value">{{ log.user.full_name|default:"Système" }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Action</span>
+            <span class="detail-value">{{ log.get_action_display }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Document</span>
+            <span class="detail-value">{{ log.document.title|default:"-" }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Adresse IP</span>
+            <span class="detail-value">{{ log.ip_address|default:"-" }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">User Agent</span>
+            <span class="detail-value" style="font-size:0.8rem;word-break:break-all;">{{ log.user_agent|default:"-" }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Description</span>
+            <span class="detail-value">{{ log.description|default:"-" }}</span>
+        </div>
+
+        {% if geo_info %}
+        <div class="geo-section">
+            <h6><i class="fas fa-map-marker-alt"></i> Géolocalisation</h6>
+            <div class="detail-row">
+                <span class="detail-label">Pays</span>
+                <span class="detail-value">{{ geo_info.country }}</span>
+            </div>
+            <div class="detail-row">
+                <span class="detail-label">Ville</span>
+                <span class="detail-value">{{ geo_info.city }}</span>
+            </div>
+            <div class="detail-row">
+                <span class="detail-label">Fournisseur</span>
+                <span class="detail-value">{{ geo_info.isp }}</span>
+            </div>
+            <div class="detail-row">
+                <span class="detail-label">Organisation</span>
+                <span class="detail-value">{{ geo_info.org }}</span>
+            </div>
+            <div class="detail-row">
+                <span class="detail-label">AS</span>
+                <span class="detail-value">{{ geo_info.as }}</span>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if similar_logs %}
+    <div class="similar-logs">
+        <h5>Logs similaires (même IP / action)</h5>
+        <table>
+            <thead>
+                <tr><th>Date</th><th>Action</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+                {% for s in similar_logs %}
+                <tr>
+                    <td>{{ s.created_at|date:"d/m/Y H:i:s" }}</td>
+                    <td>{{ s.get_action_display }}</td>
+                    <td>{{ s.description|truncatechars:50 }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    <div style="margin-top:20px;">
+        <a href="{% url 'audit_dashboard' %}" class="btn-outline-custom"><i class="fas fa-arrow-left"></i> Retour</a>
+    </div>
+</div>
+{% endblock %}

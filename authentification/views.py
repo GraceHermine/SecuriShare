@@ -121,7 +121,7 @@ def generate_qr_code(user):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 1 — CONNEXION (avec gestion 2FA)
+# VUE 1 — CONNEXION (avec logs étendus)
 # ════════════════════════════════════════════════════════
 
 @never_cache
@@ -174,6 +174,11 @@ def login_view(request):
                         next_url = 'dashboard'
                     return redirect(next_url)
                 else:
+                    # 🔥 Log d'échec 2FA
+                    log_activity(
+                        user, ActivityLog.Action.LOGIN, request,
+                        description=f'Échec de validation 2FA (code invalide) pour {user.email} depuis {get_client_ip(request)}'
+                    )
                     messages.error(request, 'Code d\'authentification invalide. Veuillez réessayer.')
                     return render(request, 'login_2fa.html', {
                         'user': user,
@@ -201,6 +206,11 @@ def login_view(request):
         # ── Protection brute-force ─────────────────────────────
         if is_brute_force(email, ip):
             log_attempt(request, email, success=False)
+            # 🔥 Log d'activité pour le blocage brute-force
+            log_activity(
+                None, ActivityLog.Action.LOGIN, request,
+                description=f'Blocage temporaire pour {email} (brute-force) depuis {ip}'
+            )
             messages.error(
                 request,
                 'Accès temporairement bloqué suite à trop de tentatives échouées. '
@@ -216,6 +226,10 @@ def login_view(request):
             # Compte désactivé
             if not user.statut:
                 log_attempt(request, email, success=False, user=user)
+                log_activity(
+                    user, ActivityLog.Action.LOGIN, request,
+                    description=f'Tentative de connexion sur compte désactivé {user.email} depuis {ip}'
+                )
                 messages.error(
                     request,
                     'Votre compte est désactivé. Contactez votre administrateur.'
@@ -245,7 +259,6 @@ def login_view(request):
 
             messages.success(request, f'Bienvenue, {user.full_name} !')
             next_url = request.GET.get('next') or 'dashboard'
-            # ⚠️ Ignorer la redirection vers settings
             if 'settings' in next_url or next_url == 'settings':
                 next_url = 'dashboard'
             return redirect(next_url)
@@ -276,7 +289,7 @@ def login_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 2 — ACTIVATION 2FA (pour les utilisateurs)
+# VUE 2 — ACTIVATION 2FA (avec logs)
 # ════════════════════════════════════════════════════════
 
 @login_required
@@ -286,36 +299,41 @@ def setup_2fa_view(request):
     Affiche un QR code à scanner avec Google Authenticator.
     """
     user = request.user
-    
-    # Si déjà activé, rediriger vers le profil
+
     if user.mfa_enabled:
         messages.info(request, 'La double authentification est déjà activée sur votre compte.')
         return redirect('dashboard')
-    
-    # Générer un secret et le QR code
+
     qr_base64, secret = generate_qr_code(user)
-    
+
     if request.method == 'POST':
         code = request.POST.get('code', '').strip()
-        
+
         if not code:
             messages.error(request, 'Veuillez saisir le code à 6 chiffres.')
             return render(request, 'setup_2fa.html', {
                 'qr_code': qr_base64,
                 'secret': secret
             })
-        
-        # Vérifier le code
+
         if verify_totp_code(user, code):
-            # ✅ Activer la 2FA
             user.mfa_enabled = True
             user.save(update_fields=['mfa_enabled'])
-            
+            # 🔥 Log d'activation 2FA
+            log_activity(
+                user, ActivityLog.Action.MFA_ENABLED, request,
+                description=f'Activation de la 2FA pour {user.email} depuis {get_client_ip(request)}'
+            )
             messages.success(request, 'Double authentification activée avec succès !')
             return redirect('dashboard')
         else:
+            # 🔥 Log d'échec d'activation
+            log_activity(
+                user, ActivityLog.Action.MFA_ENABLED, request,
+                description=f'Échec d\'activation 2FA (code invalide) pour {user.email} depuis {get_client_ip(request)}'
+            )
             messages.error(request, 'Code invalide. Veuillez réessayer.')
-    
+
     return render(request, 'setup_2fa.html', {
         'qr_code': qr_base64,
         'secret': secret
@@ -323,7 +341,7 @@ def setup_2fa_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 3 — DÉSACTIVATION 2FA
+# VUE 3 — DÉSACTIVATION 2FA (avec logs)
 # ════════════════════════════════════════════════════════
 
 @login_required
@@ -334,18 +352,25 @@ def disable_2fa_view(request):
     Nécessite la confirmation du mot de passe.
     """
     user = request.user
-    
-    # Vérification du mot de passe
+
     password = request.POST.get('password', '')
     if not user.check_password(password):
+        # 🔥 Log de tentative de désactivation échouée
+        log_activity(
+            user, ActivityLog.Action.MFA_DISABLED, request,
+            description=f'Tentative de désactivation 2FA échouée (mot de passe incorrect) pour {user.email} depuis {get_client_ip(request)}'
+        )
         messages.error(request, 'Mot de passe incorrect.')
         return redirect('settings')
-    
-    # Désactiver la 2FA
+
     user.mfa_enabled = False
-    user.mfa_secret = None  # Optionnel : supprimer le secret
+    user.mfa_secret = None
     user.save(update_fields=['mfa_enabled', 'mfa_secret'])
-    
+
+    log_activity(
+        user, ActivityLog.Action.MFA_DISABLED, request,
+        description=f'Désactivation de la 2FA pour {user.email} depuis {get_client_ip(request)}'
+    )
     messages.success(request, 'Double authentification désactivée avec succès.')
     return redirect('settings')
 
@@ -372,7 +397,7 @@ def logout_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 5 — MOT DE PASSE OUBLIÉ (étape 1 : email)
+# VUE 5 — MOT DE PASSE OUBLIÉ (étape 1 : email) avec logs
 # ════════════════════════════════════════════════════════
 
 @never_cache
@@ -380,11 +405,6 @@ def logout_view(request):
 def forgot_password_view(request):
     """
     Étape 1 : l'utilisateur saisit son email.
-
-    Sécurité :
-      - Message neutre que l'email existe ou non (évite l'énumération)
-      - Invalide les anciens codes non utilisés avant d'en créer un nouveau
-      - OTP affiché en console en DEV (à remplacer par send_mail() en prod)
     """
     if request.method == 'POST':
         email = request.POST.get('email', '').strip().lower()
@@ -407,14 +427,11 @@ def forgot_password_view(request):
                 code=code,
             )
 
-            # ── En production : send_mail() ──────────────────
-            # from django.core.mail import send_mail
-            # send_mail(
-            #     subject='DocuSafe – Code de vérification',
-            #     message=f'Votre code : {code} (valide 5 minutes)',
-            #     from_email='no-reply@docusafe.com',
-            #     recipient_list=[email],
-            # )
+            # 🔥 Log de demande de réinitialisation
+            log_activity(
+                user, ActivityLog.Action.PASSWORD_RESET, request,
+                description=f'Demande de réinitialisation du mot de passe pour {email} depuis {get_client_ip(request)}'
+            )
 
             # ── En développement : console ───────────────────
             print(f'\n{"─"*50}')
@@ -424,7 +441,12 @@ def forgot_password_view(request):
             print(f'{"─"*50}\n')
 
         except User.DoesNotExist:
-            pass  # message neutre intentionnel
+            # 🔥 Log de tentative sur email inexistant (détection de reconnaissance)
+            log_activity(
+                None, ActivityLog.Action.PASSWORD_RESET, request,
+                description=f'Demande de réinitialisation sur email inexistant: {email} depuis {get_client_ip(request)}'
+            )
+            pass
 
         messages.success(
             request,
@@ -437,7 +459,7 @@ def forgot_password_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 4 — VÉRIFICATION OTP (étape 2)
+# VUE 6 — VÉRIFICATION OTP (étape 2) avec logs
 # ════════════════════════════════════════════════════════
 
 @never_cache
@@ -445,9 +467,6 @@ def forgot_password_view(request):
 def verify_otp_view(request):
     """
     Étape 2 : l'utilisateur saisit le code OTP reçu.
-
-    - Valide le code (5 min, non utilisé)
-    - Redirige vers la page de nouveau mot de passe avec le token UUID
     """
     email = request.GET.get('email', request.POST.get('email', '')).strip().lower()
     context = {'email': email}
@@ -465,6 +484,11 @@ def verify_otp_view(request):
             ).latest('created_at')
 
             if not reset.is_valid():
+                # 🔥 Log d'échec de validation OTP (code expiré)
+                log_activity(
+                    reset.user, ActivityLog.Action.PASSWORD_RESET, request,
+                    description=f'Échec de validation OTP (code expiré) pour {email} depuis {get_client_ip(request)}'
+                )
                 messages.error(
                     request,
                     'Ce code a expiré (5 minutes). '
@@ -472,10 +496,20 @@ def verify_otp_view(request):
                 )
                 return render(request, 'verify_otp.html', context)
 
-            # ✅ Code valide → redirection avec token sécurisé
+            # ✅ Code valide
+            # 🔥 Log de validation OTP réussie
+            log_activity(
+                reset.user, ActivityLog.Action.PASSWORD_RESET, request,
+                description=f'Validation OTP réussie pour {email} depuis {get_client_ip(request)}'
+            )
             return redirect('reset_password', token=str(reset.token))
 
         except PasswordResetCode.DoesNotExist:
+            # 🔥 Log de code incorrect
+            log_activity(
+                None, ActivityLog.Action.PASSWORD_RESET, request,
+                description=f'Tentative de validation OTP avec code incorrect pour {email} depuis {get_client_ip(request)}'
+            )
             messages.error(
                 request,
                 'Code incorrect. Vérifiez votre email ou demandez un nouveau code.'
@@ -485,7 +519,7 @@ def verify_otp_view(request):
 
 
 # ════════════════════════════════════════════════════════
-# VUE 5 — NOUVEAU MOT DE PASSE (étape 3)
+# VUE 7 — NOUVEAU MOT DE PASSE (étape 3) avec logs
 # ════════════════════════════════════════════════════════
 
 @never_cache
@@ -493,15 +527,15 @@ def verify_otp_view(request):
 def reset_password_view(request, token):
     """
     Étape 3 : l'utilisateur définit son nouveau mot de passe.
-
-    - Le token UUID est l'unique preuve que l'OTP a été validé
-    - Validation : 2 champs concordants, min 8 caractères
-    - Marque le code comme utilisé après succès
-    - Log d'activité PASSWORD_RESET
     """
     reset = get_object_or_404(PasswordResetCode, token=token, used=False)
 
     if not reset.is_valid():
+        # 🔥 Log de tentative avec token expiré
+        log_activity(
+            reset.user, ActivityLog.Action.PASSWORD_RESET, request,
+            description=f'Tentative de réinitialisation avec token expiré pour {reset.email} depuis {get_client_ip(request)}'
+        )
         messages.error(request, 'Ce lien de réinitialisation a expiré.')
         return redirect('forgot_password')
 
@@ -534,7 +568,7 @@ def reset_password_view(request, token):
 
         log_activity(
             user, ActivityLog.Action.PASSWORD_RESET, request,
-            description='Réinitialisation du mot de passe via OTP'
+            description=f'Réinitialisation du mot de passe réussie pour {user.email} depuis {get_client_ip(request)}'
         )
 
         messages.success(
@@ -545,6 +579,11 @@ def reset_password_view(request, token):
 
     return render(request, 'reset_password.html', context)
 
+
+# ════════════════════════════════════════════════════════
+# VUE 8 — PAGE D'ATTENTE D'APPROBATION (access pending)
+# ════════════════════════════════════════════════════════
+
 @login_required
 def access_pending_view(request):
     pending_requests = RemoteAccessRequest.objects.filter(
@@ -552,4 +591,3 @@ def access_pending_view(request):
         status='pending'
     ).order_by('-requested_at')
     return render(request, 'access_pending.html', {'pending_requests': pending_requests})
-
