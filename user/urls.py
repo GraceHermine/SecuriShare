@@ -14,6 +14,14 @@ urlpatterns = [
     path('api/notifications/', views.get_notifications_api, name='api_notifications'),
     path('api/notification/read/', views.mark_notification_read, name='api_notification_read'),
 
+    # Gestion des utilisateurs (admin)
+    path('adm/users/', views.users_list, name='users_list'),
+    path('adm/users/create/', views.user_create, name='user_create'),
+    path('adm/users/<int:user_id>/', views.user_detail, name='user_detail'),
+    path('adm/users/<int:user_id>/block/', views.user_block, name='user_block'),
+    path('adm/users/<int:user_id>/delete/', views.user_delete, name='user_delete'),
+    path('adm/departments/create/', views.create_department_ajax, name='create_department_ajax'),
+
     # ── Endpoints avec SLUG  ───────────────────
     path('api/upload/', views.upload_document, name='api_upload'),
     path('api/download/<slug:slug>/', views.download_document, name='api_download'),

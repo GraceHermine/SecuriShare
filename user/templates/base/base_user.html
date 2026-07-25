@@ -415,7 +415,7 @@
         ============================================================ */
         .main-content {
             margin-left: 280px;
-            padding: 20px 30px;
+            padding: 20px 30px 40px; /* augmenté le padding-bottom */
             min-height: 100vh;
         }
 
@@ -578,7 +578,7 @@
             
             .main-content {
                 margin-left: 0;
-                padding: 70px 15px 20px;
+                padding: 80px 15px 20px; /* on augmente le padding-top pour le widget */
             }
             
             .menu-toggle {
@@ -588,11 +588,16 @@
             .sidebar-overlay.show {
                 display: block;
             }
+
+            .notification-widget {
+                top: 10px;
+                right: 10px;
+            }
         }
         
         @media (max-width: 480px) {
             .main-content {
-                padding: 60px 12px 15px;
+                padding: 70px 10px 15px;
             }
             
             .btn-custom, .btn-outline-custom {
@@ -603,13 +608,13 @@
         
         @media (min-width: 1200px) {
             .main-content {
-                padding: 25px 40px;
+                padding: 25px 40px 40px;
             }
         }
         
         @media (min-width: 1600px) {
             .main-content {
-                padding: 30px 50px;
+                padding: 30px 50px 50px;
             }
         }
     </style>
@@ -661,6 +666,14 @@
                     <span>Mes fichiers</span>
                 </a>
             </li>
+            {% if user.is_admin_user %}
+            <li class="nav-item">
+                <a href="{% url 'users_list' %}" class="nav-link {% if request.resolver_match.url_name == 'users_list' or request.resolver_match.url_name == 'user_create' or request.resolver_match.url_name == 'user_detail' %}active{% endif %}">
+                    <i class="fas fa-users-cog"></i>
+                    <span>Utilisateurs</span>
+                </a>
+            </li>
+            {% endif %}
             <li class="nav-item">
                 <a href="{% url 'export_audit' %}" class="nav-link {% if request.resolver_match.url_name == 'export_audit' %}active{% endif %}">
                     <i class="fas fa-chart-line"></i>
@@ -736,9 +749,11 @@
 
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     
     <script>
+        // Définir le token CSRF pour les requêtes AJAX
+        const csrfToken = '{{ csrf_token }}';
+
         // Sidebar mobile toggle
         const menuToggle = document.getElementById('menuToggle');
         const sidebar = document.getElementById('sidebar');
@@ -895,8 +910,6 @@
 
             // Marquer toutes comme lues (depuis le dropdown)
             document.getElementById('markAllRead').addEventListener('click', function() {
-                // On pourrait faire une requête pour marquer tout en une fois
-                // ou simplement rediriger vers /notifications/?mark_read=1
                 window.location.href = '/user/notifications/?mark_read=1';
             });
 

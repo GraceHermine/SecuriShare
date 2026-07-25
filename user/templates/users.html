@@ -1,0 +1,158 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Gestion des utilisateurs{% endblock %}
+
+{% block extra_css %}
+<style>
+    .page-header { margin-bottom: 25px; }
+    .filter-bar { background: white; border-radius: 12px; padding: 15px 20px; margin-bottom: 25px; display: flex; flex-wrap: wrap; gap: 15px; align-items: center; justify-content: space-between; }
+    .filter-group { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .filter-select, .filter-input { padding: 8px 14px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 0.85rem; background: white; }
+    .table-container { background: white; border-radius: 16px; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); overflow-x: auto; }
+    .users-table { width: 100%; border-collapse: collapse; min-width: 700px; }
+    .users-table th { text-align: left; padding: 12px; background: #f8fafc; font-weight: 600; font-size: 0.8rem; color: #475569; border-bottom: 2px solid #e2e8f0; }
+    .users-table td { padding: 12px; border-bottom: 1px solid #e2e8f0; font-size: 0.85rem; vertical-align: middle; }
+    .users-table tr:hover { background: #f8fafc; }
+    .status-badge { padding: 4px 12px; border-radius: 20px; font-size: 0.7rem; font-weight: 600; }
+    .status-active { background: #d1fae5; color: #065f46; }
+    .status-inactive { background: #fee2e2; color: #991b1b; }
+    .role-badge { padding: 3px 10px; border-radius: 12px; font-size: 0.7rem; background: #e0e7ff; color: #3730a3; }
+    .action-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+    .action-btn { background: none; border: none; padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; transition: 0.2s; }
+    .action-btn:hover { background: #f1f5f9; }
+    .action-btn.danger:hover { color: #ef4444; }
+    .action-btn.warning:hover { color: #f59e0b; }
+    .action-btn.success:hover { color: #10b981; }
+    .pagination { display: flex; justify-content: center; gap: 8px; margin-top: 20px; padding-top: 15px; border-top: 1px solid #e2e8f0; }
+    .page-link { padding: 6px 14px; border: 1px solid #e2e8f0; border-radius: 6px; text-decoration: none; color: #475569; transition: 0.2s; }
+    .page-link.active { background: #4f46e5; color: white; border-color: #4f46e5; }
+    .page-link:hover:not(.active) { background: #f1f5f9; }
+    .empty-state { text-align: center; padding: 40px; color: #94a3b8; }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="page-header">
+    <h1 style="color: white;">Gestion des utilisateurs</h1>
+    <p style="color: rgba(255,255,255,0.7);">Gérez les comptes utilisateurs de la plateforme</p>
+</div>
+
+<div class="filter-bar">
+    <div class="filter-group">
+        <input type="text" class="filter-input" id="searchInput" placeholder="🔍 Rechercher..." value="{{ search }}">
+        <select class="filter-select" id="roleFilter">
+            <option value="">Tous les rôles</option>
+            {% for value, label in role_choices %}
+            <option value="{{ value }}" {% if role_filter == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        <select class="filter-select" id="statusFilter">
+            <option value="">Tous les statuts</option>
+            <option value="active" {% if status_filter == 'active' %}selected{% endif %}>Actif</option>
+            <option value="inactive" {% if status_filter == 'inactive' %}selected{% endif %}>Inactif</option>
+        </select>
+        <select class="filter-select" id="departmentFilter">
+            <option value="">Tous les départements</option>
+            {% for dept in departments %}
+            <option value="{{ dept.id }}" {% if department_filter == dept.id|stringformat:"s" %}selected{% endif %}>{{ dept.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <a href="{% url 'user_create' %}" class="btn-custom"><i class="fas fa-plus"></i> Ajouter</a>
+</div>
+
+<div class="table-container">
+    <table class="users-table">
+        <thead>
+            <tr>
+                <th>Utilisateur</th>
+                <th>Email</th>
+                <th>Rôle</th>
+                <th>Département(s)</th>
+                <th>Statut</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for u in users %}
+            <tr>
+                <td><strong>{{ u.full_name }}</strong></td>
+                <td>{{ u.email }}</td>
+                <td><span class="role-badge">{{ u.get_role_display }}</span></td>
+                <td>
+                    {% for ud in u.departments.all %}
+                        <span class="role-badge" style="background:#dbeafe;color:#1e40af;">{{ ud.department.name }}</span>
+                    {% empty %}
+                        <span style="color:#94a3b8;font-size:0.75rem;">Aucun</span>
+                    {% endfor %}
+                </td>
+                <td>
+                    <span class="status-badge {% if u.statut %}status-active{% else %}status-inactive{% endif %}">
+                        {% if u.statut %}Actif{% else %}Bloqué{% endif %}
+                    </span>
+                </td>
+                <td>
+                    <div class="action-buttons">
+                        <a href="{% url 'user_detail' u.id %}" class="action-btn" title="Voir"><i class="fas fa-eye"></i></a>
+                        {% if u.id != request.user.id %}
+                            <form method="POST" action="{% url 'user_block' u.id %}" style="display:inline;">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="{% if u.statut %}block{% else %}unblock{% endif %}">
+                                <button type="submit" class="action-btn warning" title="{% if u.statut %}Bloquer{% else %}Débloquer{% endif %}">
+                                    <i class="fas {% if u.statut %}fa-lock{% else %}fa-unlock{% endif %}"></i>
+                                </button>
+                            </form>
+                            <form method="POST" action="{% url 'user_delete' u.id %}" style="display:inline;" onsubmit="return confirm('Supprimer définitivement {{ u.full_name }} ?');">
+                                {% csrf_token %}
+                                <button type="submit" class="action-btn danger" title="Supprimer"><i class="fas fa-trash"></i></button>
+                            </form>
+                        {% endif %}
+                    </div>
+                </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="6"><div class="empty-state"><i class="fas fa-users fa-3x mb-3"></i><p>Aucun utilisateur trouvé.</p></div></td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    {% if page_obj.has_other_pages %}
+    <div class="pagination">
+        {% if page_obj.has_previous %}
+            <a href="?page=1" class="page-link">«</a>
+            <a href="?page={{ page_obj.previous_page_number }}" class="page-link">‹</a>
+        {% endif %}
+        <span class="page-link active">{{ page_obj.number }}</span>
+        {% if page_obj.has_next %}
+            <a href="?page={{ page_obj.next_page_number }}" class="page-link">›</a>
+            <a href="?page={{ page_obj.paginator.num_pages }}" class="page-link">»</a>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const searchInput = document.getElementById('searchInput');
+    const roleFilter = document.getElementById('roleFilter');
+    const statusFilter = document.getElementById('statusFilter');
+    const departmentFilter = document.getElementById('departmentFilter');
+
+    function applyFilters() {
+        let url = new URL(window.location.href);
+        url.searchParams.set('search', searchInput.value);
+        url.searchParams.set('role', roleFilter.value);
+        url.searchParams.set('status', statusFilter.value);
+        url.searchParams.set('department', departmentFilter.value);
+        url.searchParams.set('page', '1');
+        window.location.href = url.toString();
+    }
+
+    searchInput.addEventListener('keyup', (e) => { if (e.key === 'Enter') applyFilters(); });
+    roleFilter.addEventListener('change', applyFilters);
+    statusFilter.addEventListener('change', applyFilters);
+    departmentFilter.addEventListener('change', applyFilters);
+});
+</script>
+{% endblock %}

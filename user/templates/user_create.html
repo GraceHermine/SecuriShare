@@ -1,0 +1,184 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Ajouter un utilisateur{% endblock %}
+
+{% block extra_css %}
+<style>
+    .form-container { max-width: 700px; margin: 0 auto; }
+    .page-header { margin-bottom: 25px; }
+    .form-group { margin-bottom: 18px; }
+    .form-label { font-weight: 600; color: #1e293b; display: block; margin-bottom: 5px; }
+    .form-control { width: 100%; padding: 10px 14px; border: 2px solid #e2e8f0; border-radius: 10px; font-size: 0.95rem; transition: 0.3s; }
+    .form-control:focus { border-color: #4f46e5; outline: none; box-shadow: 0 0 0 3px rgba(79,70,229,0.1); }
+    .inline-group { display: flex; gap: 15px; flex-wrap: wrap; }
+    .inline-group .form-group { flex: 1; min-width: 150px; }
+    .department-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+    .dept-item { display: flex; align-items: center; gap: 8px; background: #f8fafc; padding: 6px 14px 6px 12px; border-radius: 20px; border: 1px solid #e2e8f0; cursor: pointer; transition: 0.2s; }
+    .dept-item:hover { border-color: #4f46e5; background: #eef2ff; }
+    .dept-item input { accent-color: #4f46e5; margin: 0; }
+    .dept-item label { margin: 0; font-size: 0.9rem; cursor: pointer; }
+    .add-dept-btn { background: none; border: 1px dashed #4f46e5; color: #4f46e5; padding: 6px 14px; border-radius: 20px; cursor: pointer; font-size: 0.85rem; transition: 0.2s; }
+    .add-dept-btn:hover { background: #eef2ff; }
+    .mini-box { display: none; background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 15px; margin-top: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); position: relative; }
+    .mini-box.show { display: block; animation: slideDown 0.3s ease; }
+    @keyframes slideDown { from { opacity:0; transform:translateY(-10px); } to { opacity:1; transform:translateY(0); } }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="form-container">
+    <div class="page-header">
+        <h2 style="color: white;">Ajouter un utilisateur</h2>
+        <p style="color: rgba(255,255,255,0.7);">Remplissez les informations pour créer un nouveau compte</p>
+    </div>
+
+    <div class="card-custom" style="padding: 30px;">
+        <form method="POST">
+            {% csrf_token %}
+            <div class="inline-group">
+                <div class="form-group">
+                    <label class="form-label">Nom *</label>
+                    <input type="text" name="nom" class="form-control" value="{{ form_data.nom|default:'' }}" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Prénom *</label>
+                    <input type="text" name="prenom" class="form-control" value="{{ form_data.prenom|default:'' }}" required>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Email *</label>
+                <input type="email" name="email" class="form-control" value="{{ form_data.email|default:'' }}" required>
+            </div>
+
+            <div class="inline-group">
+                <div class="form-group">
+                    <label class="form-label">Mot de passe *</label>
+                    <input type="password" name="password" class="form-control" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Confirmation *</label>
+                    <input type="password" name="password_confirm" class="form-control" required>
+                </div>
+            </div>
+
+            <div class="inline-group">
+                <div class="form-group">
+                    <label class="form-label">Rôle</label>
+                    <select name="role" class="form-control">
+                        {% for value, label in role_choices %}
+                        <option value="{{ value }}" {% if form_data.role == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Statut</label>
+                    <div style="display:flex;align-items:center;gap:10px;padding-top:8px;">
+                        <input type="checkbox" name="statut" {% if form_data.statut == 'on' or not form_data %}checked{% endif %}> Actif
+                    </div>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Départements</label>
+                <div class="department-list" id="departmentList">
+                    {% for dept in departments %}
+                    <div class="dept-item">
+                        <input type="checkbox" name="departments" value="{{ dept.id }}" id="dept_{{ dept.id }}" {% if dept.id|stringformat:"s" in form_data.departments %}checked{% endif %}>
+                        <label for="dept_{{ dept.id }}">{{ dept.name }}</label>
+                    </div>
+                    {% endfor %}
+                    <button type="button" class="add-dept-btn" id="addDeptBtn"><i class="fas fa-plus"></i> Ajouter un département</button>
+                </div>
+            </div>
+
+            <!-- Mini-box flottante pour création de département -->
+            <div class="mini-box" id="newDeptBox">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <strong>Nouveau département</strong>
+                    <button type="button" id="closeDeptBox" style="background:none;border:none;font-size:1.2rem;cursor:pointer;">&times;</button>
+                </div>
+                <div style="display:flex;gap:10px;">
+                    <input type="text" id="newDeptName" class="form-control" placeholder="Nom du département" style="flex:1;">
+                    <button type="button" id="saveDeptBtn" class="btn-custom" style="padding:10px 20px;">Ajouter</button>
+                </div>
+                <div id="deptError" style="color:#ef4444;margin-top:8px;display:none;"></div>
+            </div>
+
+            <div style="display:flex;gap:15px;margin-top:20px;">
+                <button type="submit" class="btn-custom"><i class="fas fa-user-plus"></i> Créer</button>
+                <a href="{% url 'users_list' %}" class="btn-outline-custom">Annuler</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const addBtn = document.getElementById('addDeptBtn');
+    const box = document.getElementById('newDeptBox');
+    const closeBtn = document.getElementById('closeDeptBox');
+    const saveBtn = document.getElementById('saveDeptBtn');
+    const nameInput = document.getElementById('newDeptName');
+    const errorDiv = document.getElementById('deptError');
+    const deptList = document.getElementById('departmentList');
+
+    addBtn.addEventListener('click', () => {
+        box.classList.toggle('show');
+        nameInput.value = '';
+        errorDiv.style.display = 'none';
+        nameInput.focus();
+    });
+
+    closeBtn.addEventListener('click', () => {
+        box.classList.remove('show');
+    });
+
+    saveBtn.addEventListener('click', function() {
+        const name = nameInput.value.trim();
+        if (!name) {
+            errorDiv.textContent = 'Veuillez saisir un nom.';
+            errorDiv.style.display = 'block';
+            return;
+        }
+
+        fetch("{% url 'create_department_ajax' %}", {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': '{{ csrf_token }}',
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: 'name=' + encodeURIComponent(name)
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                // Ajouter le département dans la liste
+                const newDept = document.createElement('div');
+                newDept.className = 'dept-item';
+                newDept.innerHTML = `
+                    <input type="checkbox" name="departments" value="${data.id}" id="dept_${data.id}" checked>
+                    <label for="dept_${data.id}">${data.name}</label>
+                `;
+                deptList.insertBefore(newDept, addBtn);
+                box.classList.remove('show');
+                errorDiv.style.display = 'none';
+                nameInput.value = '';
+            } else {
+                errorDiv.textContent = data.error || 'Erreur inconnue.';
+                errorDiv.style.display = 'block';
+            }
+        })
+        .catch(err => {
+            errorDiv.textContent = 'Erreur réseau.';
+            errorDiv.style.display = 'block';
+        });
+    });
+
+    nameInput.addEventListener('keyup', (e) => {
+        if (e.key === 'Enter') saveBtn.click();
+    });
+});
+</script>
+{% endblock %}

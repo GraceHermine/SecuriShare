@@ -1215,6 +1215,217 @@ def update_document(request, slug):
     messages.success(request, "Document mis à jour avec succès.")
     return redirect('view_document', slug=document.slug)
 
+
+@login_required
+def users_list(request):
+    """Liste des utilisateurs avec filtres et recherche."""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+
+    users = User.objects.all().order_by('-created_at')
+
+    # Recherche
+    search = request.GET.get('search', '')
+    if search:
+        users = users.filter(
+            Q(email__icontains=search) |
+            Q(nom__icontains=search) |
+            Q(prenom__icontains=search)
+        )
+
+    # Filtres
+    role = request.GET.get('role', '')
+    if role:
+        users = users.filter(role=role)
+
+    status = request.GET.get('status', '')
+    if status == 'active':
+        users = users.filter(statut=True)
+    elif status == 'inactive':
+        users = users.filter(statut=False)
+
+    department = request.GET.get('department', '')
+    if department:
+        users = users.filter(departments__department_id=department)
+
+    paginator = Paginator(users, 20)
+    page = request.GET.get('page', 1)
+    page_obj = paginator.get_page(page)
+
+    # Pour les filtres
+    departments = Department.objects.all()
+    role_choices = User.Role.choices
+
+    context = {
+        'page_obj': page_obj,
+        'users': page_obj,
+        'departments': departments,
+        'role_choices': role_choices,
+        'search': search,
+        'role_filter': role,
+        'status_filter': status,
+        'department_filter': department,
+    }
+    return render(request, 'users.html', context)
+
+
+@login_required
+def user_create(request):
+    """Créer un nouvel utilisateur (admin uniquement)."""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+
+    departments = Department.objects.all()
+    role_choices = User.Role.choices
+
+    if request.method == 'POST':
+        email = request.POST.get('email', '').strip().lower()
+        nom = request.POST.get('nom', '').strip()
+        prenom = request.POST.get('prenom', '').strip()
+        password = request.POST.get('password', '')
+        password_confirm = request.POST.get('password_confirm', '')
+        role = request.POST.get('role', User.Role.USER)
+        statut = request.POST.get('statut') == 'on'
+
+        # Validations
+        errors = []
+        if not email:
+            errors.append("L'email est obligatoire.")
+        if User.objects.filter(email=email).exists():
+            errors.append("Un utilisateur avec cet email existe déjà.")
+        if not nom:
+            errors.append("Le nom est obligatoire.")
+        if not prenom:
+            errors.append("Le prénom est obligatoire.")
+        if not password:
+            errors.append("Le mot de passe est obligatoire.")
+        if len(password) < 8:
+            errors.append("Le mot de passe doit contenir au moins 8 caractères.")
+        if password != password_confirm:
+            errors.append("Les mots de passe ne correspondent pas.")
+
+        if errors:
+            for err in errors:
+                messages.error(request, err)
+            return render(request, 'user/user_create.html', {
+                'departments': departments,
+                'role_choices': role_choices,
+                'form_data': request.POST,
+            })
+
+        # Création de l'utilisateur
+        user = User.objects.create_user(
+            email=email,
+            password=password,
+            nom=nom,
+            prenom=prenom,
+            role=role,
+            statut=statut,
+        )
+
+        # Association aux départements
+        dept_ids = request.POST.getlist('departments')
+        for dept_id in dept_ids:
+            if dept_id:
+                try:
+                    dept = Department.objects.get(id=dept_id)
+                    UserDepartment.objects.get_or_create(
+                        user=user,
+                        department=dept,
+                        defaults={'role': UserDepartment.Role.MEMBER}
+                    )
+                except Department.DoesNotExist:
+                    pass
+
+        messages.success(request, f"Utilisateur {user.full_name} créé avec succès.")
+        return redirect('users_list')
+
+    return render(request, 'user_create.html', {
+        'departments': departments,
+        'role_choices': role_choices,
+    })
+
+
+@login_required
+def user_detail(request, user_id):
+    """Détail d'un utilisateur (admin uniquement)."""
+    if not request.user.is_admin_user:
+        messages.error(request, "Accès non autorisé.")
+        return redirect('dashboard')
+
+    user = get_object_or_404(User, id=user_id)
+    departments = UserDepartment.objects.filter(user=user).select_related('department')
+
+    context = {
+        'target_user': user,
+        'departments': departments,
+        'is_self': user.id == request.user.id,
+    }
+    return render(request, 'user_detail.html', context)
+
+
+@login_required
+@require_http_methods(["POST"])
+def user_block(request, user_id):
+    """Bloquer ou débloquer un utilisateur."""
+    if not request.user.is_admin_user:
+        return JsonResponse({'error': 'Non autorisé'}, status=403)
+
+    target = get_object_or_404(User, id=user_id)
+    if target.id == request.user.id:
+        return JsonResponse({'error': 'Vous ne pouvez pas vous bloquer vous-même.'}, status=400)
+
+    action = request.POST.get('action', 'block')
+    if action == 'block':
+        target.statut = False
+        messages.success(request, f"Utilisateur {target.full_name} bloqué.")
+    else:
+        target.statut = True
+        messages.success(request, f"Utilisateur {target.full_name} débloqué.")
+    target.save()
+    return redirect('users_list')
+
+
+@login_required
+@require_http_methods(["POST"])
+def user_delete(request, user_id):
+    """Supprimer un utilisateur."""
+    if not request.user.is_admin_user:
+        return JsonResponse({'error': 'Non autorisé'}, status=403)
+
+    target = get_object_or_404(User, id=user_id)
+    if target.id == request.user.id:
+        return JsonResponse({'error': 'Vous ne pouvez pas vous supprimer vous-même.'}, status=400)
+
+    name = target.full_name
+    target.delete()
+    messages.success(request, f"Utilisateur {name} supprimé.")
+    return redirect('users_list')
+
+
+@login_required
+@require_http_methods(["POST"])
+def create_department_ajax(request):
+    """Ajouter un département via AJAX (mini-box flottante)."""
+    if not request.user.is_admin_user:
+        return JsonResponse({'error': 'Non autorisé'}, status=403)
+
+    name = request.POST.get('name', '').strip()
+    if not name:
+        return JsonResponse({'error': 'Le nom du département est requis.'}, status=400)
+
+    if Department.objects.filter(name__iexact=name).exists():
+        return JsonResponse({'error': 'Ce département existe déjà.'}, status=400)
+
+    dept = Department.objects.create(name=name)
+    return JsonResponse({
+        'success': True,
+        'id': dept.id,
+        'name': dept.name,
+    })
+
 @login_required
 def admin_approve_requests(request):
     if not request.user.is_admin_user:

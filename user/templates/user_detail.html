@@ -1,0 +1,86 @@
+{% extends 'base/base_user.html' %}
+{% load static %}
+
+{% block title %}Détail - {{ target_user.full_name }}{% endblock %}
+
+{% block extra_css %}
+<style>
+    .detail-container { max-width: 700px; margin: 0 auto; }
+    .detail-card { background: white; border-radius: 16px; padding: 30px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); }
+    .detail-row { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
+    .detail-label { color: #64748b; font-weight: 500; }
+    .detail-value { font-weight: 600; color: #1e293b; }
+    .detail-actions { display: flex; gap: 12px; margin-top: 25px; flex-wrap: wrap; }
+    .btn-danger { background: #ef4444; color: white; border: none; padding: 10px 20px; border-radius: 10px; cursor: pointer; transition: 0.3s; }
+    .btn-danger:hover { background: #dc2626; }
+    .btn-warning { background: #f59e0b; color: white; border: none; padding: 10px 20px; border-radius: 10px; cursor: pointer; transition: 0.3s; }
+    .btn-warning:hover { background: #d97706; }
+    .btn-secondary { background: #e2e8f0; color: #1e293b; border: none; padding: 10px 20px; border-radius: 10px; cursor: pointer; transition: 0.3s; text-decoration: none; }
+    .btn-secondary:hover { background: #cbd5e1; }
+</style>
+{% endblock %}
+
+{% block main_content %}
+<div class="detail-container">
+    <div class="page-header">
+        <h2 style="color: white;">{{ target_user.full_name }}</h2>
+        <p style="color: rgba(255,255,255,0.7);">Détails de l'utilisateur</p>
+    </div>
+
+    <div class="detail-card">
+        <div class="detail-row">
+            <span class="detail-label">Nom complet</span>
+            <span class="detail-value">{{ target_user.full_name }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Email</span>
+            <span class="detail-value">{{ target_user.email }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Rôle</span>
+            <span class="detail-value">{{ target_user.get_role_display }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Statut</span>
+            <span class="detail-value">
+                {% if target_user.statut %}
+                    <span style="color:#10b981;">✅ Actif</span>
+                {% else %}
+                    <span style="color:#ef4444;">❌ Bloqué</span>
+                {% endif %}
+            </span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Départements</span>
+            <span class="detail-value">
+                {% for ud in departments %}
+                    <span class="role-badge" style="background:#dbeafe;color:#1e40af;padding:3px 10px;border-radius:12px;font-size:0.75rem;display:inline-block;margin:2px;">{{ ud.department.name }}</span>
+                {% empty %}
+                    Aucun
+                {% endfor %}
+            </span>
+        </div>
+        <div class="detail-row">
+            <span class="detail-label">Date d'inscription</span>
+            <span class="detail-value">{{ target_user.created_at|date:"d/m/Y à H:i" }}</span>
+        </div>
+
+        <div class="detail-actions">
+            {% if not is_self %}
+                <form method="POST" action="{% url 'user_block' target_user.id %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="{% if target_user.statut %}block{% else %}unblock{% endif %}">
+                    <button type="submit" class="btn-warning">
+                        {% if target_user.statut %}<i class="fas fa-lock"></i> Bloquer{% else %}<i class="fas fa-unlock"></i> Débloquer{% endif %}
+                    </button>
+                </form>
+                <form method="POST" action="{% url 'user_delete' target_user.id %}" onsubmit="return confirm('Supprimer définitivement {{ target_user.full_name }} ?');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn-danger"><i class="fas fa-trash"></i> Supprimer</button>
+                </form>
+            {% endif %}
+            <a href="{% url 'users_list' %}" class="btn-secondary"><i class="fas fa-arrow-left"></i> Retour</a>
+        </div>
+    </div>
+</div>
+{% endblock %}
